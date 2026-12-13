@@ -22,6 +22,7 @@ async function check(t) {
   const s = tracker.stats(t);
   const out = [];
   if (s.unusual && !t.spikeAlerted && s.trades >= 3) { t.spikeAlerted = true; out.push('unusual'); }
+  if (s.smartBuyers.length && !t.smartAlerted) { t.smartAlerted = true; out.push('smart'); }
   if (s.qualifies && !t.alerted) { t.alerted = true; out.push('qualifying'); }
   for (const k of out) {
     const v = tracker.view(t);
@@ -87,7 +88,7 @@ http.createServer((req, res) => {
     return json({
       ...tracker.snapshot(),
       feed, tradeFeed, preset: cfg.presetName, telegram: notifier.state, alerts: recentAlerts, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-      filters: { minVolumeSol: cfg.minVolumeSol, minLiquiditySol: cfg.minLiquiditySol, minTrades: cfg.minTrades, minUniqueBuyers: cfg.minUniqueBuyers, minBuyRatio: cfg.minBuyRatio, maxAgeMin: cfg.maxAgeMin },
+      filters: { minVolumeSol: cfg.minVolumeSol, minLiquiditySol: cfg.minLiquiditySol, minTrades: cfg.minTrades, minUniqueBuyers: cfg.minUniqueBuyers, minBuyRatio: cfg.minBuyRatio, maxTopHolderPct: cfg.maxTopHolderPct, maxTop10HolderPct: cfg.maxTop10HolderPct, minIndependentBuyers: cfg.minIndependentBuyers, smartWallets: tracker.smart.size, maxAgeMin: cfg.maxAgeMin },
     });
   }
   const file = path.join(__dirname, '..', 'public', url === '/' ? 'index.html' : url);

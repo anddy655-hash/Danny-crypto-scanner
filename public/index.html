@@ -21,6 +21,7 @@ th{color:#9aa7b4;font-weight:500;cursor:pointer}tr:hover td{background:#131922}
 .top{padding:0 20px 14px}.top h2,.why h2{font-size:14px;margin:6px 0;color:#9aa7b4;font-weight:500}
 .top ol{margin:0;padding-left:20px}.top li{padding:2px 0}
 .why{padding:0 20px 12px}.why span{margin-right:12px;color:#9aa7b4}
+.tag.s{background:#1b2f55;color:#7cb2ff}.risk{padding:2px 8px;border-radius:4px;font-size:12px}.risk.low{background:#12351f;color:#4ade80}.risk.medium{background:#3b2f10;color:#fbbf24}.risk.high{background:#3b1519;color:#f87171}
 .g{color:#4ade80}.r{color:#f87171}.muted{color:#9aa7b4}
 </style></head><body>
 <header><h1>Danny Crypto Scanner <span class="muted">· Pump.fun · alerts only</span></h1>
@@ -31,7 +32,7 @@ th{color:#9aa7b4;font-weight:500;cursor:pointer}tr:hover td{background:#131922}
 <div class="bar"><label>Show <select id="f"><option value="all">all tracked</option><option value="q">qualifying</option><option value="u">unusual buying</option><option value="t">top 10</option></select></label>
 <span id="flt"></span></div>
 <div class="wrap"><table><thead><tr>
-<th data-k="score">Score</th><th data-k="name">Token</th><th data-k="mint">Contract</th><th data-k="ageSec">Age</th><th data-k="volumeSol">1h volume</th><th data-k="marketCapSol">Market cap</th><th data-k="liquiditySol">Liquidity</th><th data-k="trades">Trades (B/S)</th><th data-k="uniqueBuyers">Buyers</th><th>Signals</th><th>Failed filters</th>
+<th data-k="score">Score</th><th data-k="name">Token</th><th data-k="mint">Contract</th><th data-k="ageSec">Age</th><th data-k="volumeSol">1h volume</th><th data-k="marketCapSol">Market cap</th><th data-k="liquiditySol">Liquidity</th><th data-k="trades">Trades (B/S)</th><th data-k="uniqueBuyers">Buyers</th><th data-k="riskRank">Risk</th><th>Signals</th><th>Failed filters</th>
 </tr></thead><tbody id="rows"></tbody></table><p class="muted" id="empty"></p></div>
 <script>
 let sort={k:'score',d:-1},data=null;
@@ -46,18 +47,18 @@ function render(){
  $('tg').className='pill '+(d.telegram.enabled?(d.telegram.lastError?'bad':'ok'):'warn');
  $('sol').textContent=d.solUsd?'SOL $'+d.solUsd:'';
  const h=d.hour;
- $('cards').innerHTML=[['Launches (1h)',h.launches],['Tracked',d.tracked],['Volume (1h)',h.volumeSol.toFixed(0)+' SOL'],['Trades (1h)',h.trades],['Qualifying',h.qualifying],['Unusual buying',h.unusual]].map(([a,b])=>`<div class="card">${a}<b>${b}</b></div>`).join('');
- const f=d.filters;$('flt').textContent=`Preset ${d.preset}: volume ≥ ${f.minVolumeSol} SOL, liquidity ≥ ${f.minLiquiditySol} SOL, trades ≥ ${f.minTrades}, buyers ≥ ${f.minUniqueBuyers}, buy ratio ≥ ${Math.round(f.minBuyRatio*100)}%, age ≤ ${f.maxAgeMin}m`;
+ $('cards').innerHTML=[['Launches (1h)',h.launches],['Tracked',d.tracked],['Volume (1h)',h.volumeSol.toFixed(0)+' SOL'],['Trades (1h)',h.trades],['Qualifying',h.qualifying],['Unusual buying',h.unusual],['Smart money',h.smartMoney],['High risk',h.highRisk]].map(([a,b])=>`<div class="card">${a}<b>${b}</b></div>`).join('');
+ const f=d.filters;$('flt').textContent=`Preset ${d.preset}: volume ≥ ${f.minVolumeSol} SOL, liquidity ≥ ${f.minLiquiditySol} SOL, trades ≥ ${f.minTrades}, buyers ≥ ${f.minUniqueBuyers}, buy ratio ≥ ${Math.round(f.minBuyRatio*100)}%, top holder ≤ ${f.maxTopHolderPct}%, top 10 ≤ ${f.maxTop10HolderPct}%, smart wallets watched: ${f.smartWallets}, age ≤ ${f.maxAgeMin}m`;
  const by=Object.fromEntries(d.tokens.map(x=>[x.mint,x]));
- $('top').innerHTML=d.topByScore.map(m=>by[m]).map(x=>`<li><span class="sc">${x.score}</span> <a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.name)}</a> <span class="muted">${esc(x.symbol)} · ${x.volumeSol.toFixed(1)} SOL · ${x.trades} trades · ${x.uniqueBuyers} buyers</span>${x.unusual?'<span class="tag u">UNUSUAL</span>':''}</li>`).join('')||'<li class="muted">No trades seen yet…</li>';
- const L={volume:'volume',liquidity:'liquidity',trades:'trades',buyers:'buyers',buyRatio:'buy ratio',age:'age'};
+ $('top').innerHTML=d.topByScore.map(m=>by[m]).map(x=>`<li><span class="sc">${x.score}</span> <a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.name)}</a> <span class="muted">${esc(x.symbol)} · age ${age(x.ageSec)} · mcap ${x.marketCapSol.toFixed(0)} SOL · ${x.volumeSol.toFixed(1)} SOL vol · ${x.trades} trades · ${x.uniqueBuyers} buyers</span> <span class="risk ${x.risk}">${x.risk}</span>${x.smartBuyers.length?'<span class="tag s">SMART</span>':''}${x.unusual?'<span class="tag u">UNUSUAL</span>':''}</li>`).join('')||'<li class="muted">No trades seen yet…</li>';
+ const L={volume:'volume',liquidity:'liquidity',trades:'trades',buyers:'buyers',buyRatio:'buy ratio',topHolder:'top holder',top10:'top 10 holders',age:'age'};
  $('why').innerHTML=Object.entries(d.failCounts).map(([k,n])=>`<span>${L[k]}: <b>${n}</b>/${d.tracked}</span>`).join('');
  let t=d.tokens.filter(x=>$('f').value==='q'?x.qualifies:$('f').value==='u'?x.unusual:$('f').value==='t'?d.topByScore.includes(x.mint):true);
- t.sort((a,b)=>(a[sort.k]>b[sort.k]?1:-1)*sort.d);
+ t.forEach(x=>x.riskRank={low:0,medium:1,high:2}[x.risk]);t.sort((a,b)=>((a[sort.k]??0)>(b[sort.k]??0)?1:-1)*sort.d);
  $('rows').innerHTML=t.slice(0,200).map(x=>`<tr><td><span class="sc">${x.score}</span></td><td><a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.name)}</a> <span class="muted">${esc(x.symbol)}</span>${x.qualifies?'<span class="tag q">PASS</span>':''}${x.unusual?'<span class="tag u">UNUSUAL</span>':''}</td>
  <td class="mint" title="${x.mint}">${x.mint.slice(0,6)}…${x.mint.slice(-4)} <a href="#" data-c="${x.mint}">copy</a></td><td>${age(x.ageSec)}</td>
  <td>${x.volumeSol.toFixed(2)} SOL${usd(x.volumeUsd)}</td><td>${x.marketCapSol.toFixed(1)} SOL${usd(x.marketCapUsd)}</td><td>${x.liquiditySol.toFixed(1)} SOL</td>
- <td>${x.trades} (<span class="g">${x.buys}</span>/<span class="r">${x.sells}</span>)</td><td>${x.uniqueBuyers}</td><td class="muted">${esc(x.unusualReasons.join('; '))}</td><td>${x.checks.filter(c=>!c.pass).map(c=>`<span class="fl" title="${c.label}: ${(+c.value).toFixed(2)} vs ${c.max!==undefined?'max '+c.max:'min '+c.min} ${c.unit}">${c.label} ${c.max!==undefined?Math.round(c.value)+'m':c.key==='buyRatio'?Math.round(c.value*100)+'%':(+c.value).toFixed(c.unit?1:0)}</span>`).join('')||'<span class="g">all pass</span>'}</td></tr>`).join('');
+ <td>${x.trades} (<span class="g">${x.buys}</span>/<span class="r">${x.sells}</span>)</td><td>${x.uniqueBuyers}</td><td><span class="risk ${x.risk}" title="${esc(x.riskFlags.join(', ')||'no flags')} | top holder ${x.topHolderPct.toFixed(0)}% · top 10 ${x.top10Pct.toFixed(0)}% · ${x.independentBuyers} independent buyers (5m)">${x.risk}</span></td><td class="muted">${x.smartBuyers.length?'<span class="tag s">SMART '+esc(x.smartBuyers.join(','))+'</span> ':''}${esc(x.unusualReasons.join('; '))}</td><td>${x.checks.filter(c=>!c.pass).map(c=>`<span class="fl" title="${c.label}: ${(+c.value).toFixed(2)} vs ${c.max!==undefined?'max '+c.max:'min '+c.min} ${c.unit}">${c.label} ${c.max!==undefined?Math.round(c.value)+'m':c.key==='buyRatio'?Math.round(c.value*100)+'%':(+c.value).toFixed(c.unit?1:0)}</span>`).join('')||'<span class="g">all pass</span>'}</td></tr>`).join('');
  $('empty').textContent=t.length?'':(d.feed.connected?'Waiting for launches…':'Connecting to Pump.fun feed…');
 }
 async function load(){try{data=await (await fetch('/api/tokens')).json();render()}catch{}}

@@ -2,14 +2,7 @@ const WebSocket = require('ws');
 
 const PUMP_PROGRAM = '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 const TRADE_EVENT = Buffer.from([189, 219, 127, 211, 78, 230, 97, 238]); // Anchor discriminator of pump.fun TradeEvent
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-
-function b58(buf) {
-  let n = BigInt('0x' + buf.toString('hex')), s = '';
-  while (n > 0n) { s = ALPHABET[Number(n % 58n)] + s; n /= 58n; }
-  for (const b of buf) { if (b === 0) s = '1' + s; else break; }
-  return s;
-}
+const { encode: b58 } = require('./b58');
 
 // Decode a "Program data: <base64>" log line into a trade, or null.
 function parseTrade(b64) {
@@ -21,6 +14,7 @@ function parseTrade(b64) {
     mint: b58(b.subarray(8, 40)),
     txType: b[56] === 1 ? 'buy' : 'sell',
     solAmount: Number(b.readBigUInt64LE(40)) / 1e9,
+    tokenAmount: Number(b.readBigUInt64LE(48)) / 1e6,
     traderPublicKey: b.subarray(57, 89).toString('hex'),
     vSolInBondingCurve: Number(vSol) / 1e9,
     marketCapSol: (Number(vSol) * 1e6) / Number(vTok), // 1B supply, 6 decimals
@@ -44,7 +38,7 @@ function startTradeFeed(cfg, onTrade) {
       if (!v || v.err) return;
       for (const l of v.logs) {
         if (!l.startsWith('Program data: ')) continue;
-        try { const t = parseTrade(l.slice(14)); if (t) onTrade(t); } catch {}
+        try { const t = parseTrade(l.slice(14)); if (t) { t.signature = m.params.result.value.signature; onTrade(t); } } catch {}
       }
     });
     const down = () => {

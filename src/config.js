@@ -1,15 +1,21 @@
 const n = (k, d) => (process.env[k] !== undefined && process.env[k] !== '' ? Number(process.env[k]) : d);
 // FILTER_PRESET picks default thresholds; any individual env var below still overrides it.
 const PRESETS = {
-  strict:   { vol: 20, liq: 8, trades: 40, buyers: 15, ratio: 0.6, age: 30 },
-  balanced: { vol: 5, liq: 3, trades: 15, buyers: 5, ratio: 0.5, age: 60 },
-  relaxed:  { vol: 2, liq: 1, trades: 6, buyers: 3, ratio: 0.4, age: 60 },
+  strict:   { vol: 20, liq: 8, trades: 40, buyers: 15, ratio: 0.6, age: 30, top1: 10, top10: 40 },
+  balanced: { vol: 5, liq: 3, trades: 15, buyers: 5, ratio: 0.5, age: 60, top1: 20, top10: 60 },
+  relaxed:  { vol: 2, liq: 1, trades: 6, buyers: 3, ratio: 0.4, age: 60, top1: 35, top10: 80 },
 };
 const presetName = PRESETS[process.env.FILTER_PRESET] ? process.env.FILTER_PRESET : 'balanced';
 const P = PRESETS[presetName];
 module.exports = {
   presetName,
   solanaWsUrl: process.env.SOLANA_WS_URL || 'wss://api.mainnet-beta.solana.com',
+  maxTopHolderPct: n('MAX_TOP_HOLDER_PCT', P.top1),
+  maxTop10HolderPct: n('MAX_TOP10_HOLDER_PCT', P.top10),
+  minIndependentBuyers: n('MIN_INDEPENDENT_BUYERS', 8),
+  maxBuyerShare: n('MAX_SINGLE_BUYER_SHARE', 0.4),
+  // SMART_WALLETS="addr1,label=addr2": wallets you trust. Alerts fire when one buys a tracked token.
+  smartWallets: (process.env.SMART_WALLETS || '').split(',').map((x) => x.trim()).filter(Boolean),
   minBuyRatio: n('MIN_BUY_RATIO', P.ratio),
   maxAgeMin: n('MAX_AGE_MIN', P.age),
   port: n('PORT', 8080),
