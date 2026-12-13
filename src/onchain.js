@@ -17,6 +17,8 @@ function parseTrade(b64) {
     tokenAmount: Number(b.readBigUInt64LE(48)) / 1e6,
     traderPublicKey: b.subarray(57, 89).toString('hex'),
     vSolInBondingCurve: Number(vSol) / 1e9,
+    vTokenReserves: Number(vTok) / 1e6,
+    realSolReserves: Number(b.readBigUInt64LE(113)) / 1e9,
     marketCapSol: (Number(vSol) * 1e6) / Number(vTok), // 1B supply, 6 decimals
   };
 }

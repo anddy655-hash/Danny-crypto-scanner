@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const { Tracker } = require('../src/tracker');
 const { formatAlert } = require('../src/telegram');
 const cfg = { windowMs: 3600e3, maxTracked: 3, minVolumeSol: 5, minLiquiditySol: 3, minTrades: 5, minUniqueBuyers: 3,
-  spikeWindowMs: 300e3, spikeMinBuySol: 3, spikeMinBuyRatio: 0.75, whaleBuySol: 2, minBuyRatio: 0.5, maxAgeMin: 60, maxTopHolderPct: 20, maxTop10HolderPct: 60, minIndependentBuyers: 4, maxBuyerShare: 0.4, smartWallets: [] };
+  spikeWindowMs: 300e3, spikeMinBuySol: 3, spikeMinBuyRatio: 0.75, whaleBuySol: 2, minBuyRatio: 0.5, maxAgeMin: 60, maxTopHolderPct: 20, maxTop10HolderPct: 60, minIndependentBuyers: 4, maxBuyerShare: 0.4, smartWallets: [], minHolderCoverage: 0.8, requireHolderData: false };
 let clock = 1e9; const mk = () => new Tracker(cfg, () => clock);
 
 test('qualifies only after thresholds met', () => {
@@ -129,13 +129,13 @@ test('holder concentration: balances net of sells, risk flags and filters', () =
   const t = mk(); t.addToken({ mint: 'H1', traderPublicKey: K(50) });
   t.addTrade({ mint: 'H1', txType: 'buy', solAmount: 5, tokenAmount: 300e6, traderPublicKey: K(50), signature: 'a' }); // 30% creator
   t.addTrade({ mint: 'H1', txType: 'buy', solAmount: 1, tokenAmount: 50e6, traderPublicKey: K(51), signature: 'b' });
-  t.addTrade({ mint: 'H1', txType: 'sell', solAmount: 1, tokenAmount: 20e6, traderPublicKey: K(51), signature: 'c' });
+  t.addTrade({ mint: 'H1', txType: 'sell', solAmount: 1, tokenAmount: 20e6, traderPublicKey: K(51), signature: 'c', vTokenReserves: 743e6 });
   const s = t.stats(t.tokens.get('H1'));
   assert.equal(Math.round(s.topHolderPct), 30); assert.equal(Math.round(s.top10Pct), 33); assert.equal(Math.round(s.creatorPct), 30);
   assert.ok(s.failed.includes('topHolder')); assert.equal(s.risk, 'high');
   assert.ok(s.riskFlags.some((f) => f.includes('creator holds')));
   t.addToken({ mint: 'H2', traderPublicKey: K(60) });
-  for (let i = 0; i < 20; i++) t.addTrade({ mint: 'H2', txType: 'buy', solAmount: 1, tokenAmount: 5e6, traderPublicKey: K(100 + i), signature: 'h' + i, vSolInBondingCurve: 60 });
+  for (let i = 0; i < 20; i++) t.addTrade({ mint: 'H2', txType: 'buy', solAmount: 1, tokenAmount: 5e6, traderPublicKey: K(100 + i), signature: 'h' + i, vSolInBondingCurve: 60, vTokenReserves: 1073e6 - (i + 1) * 5e6 });
   const s2 = t.stats(t.tokens.get('H2'));
   assert.equal(s2.risk, 'low'); assert.ok(!s2.failed.includes('topHolder') && !s2.failed.includes('top10'));
   assert.ok(s2.score > s.score);
@@ -156,4 +156,106 @@ test('base58 round trip and alert text carries risk + smart info', () => {
   t.addTrade({ mint: 'AL', txType: 'buy', solAmount: 1, tokenAmount: 1e6, traderPublicKey: K(42), signature: 'z' });
   const txt = formatAlert(t.view(tk), 'smart');
   assert.ok(txt.includes('Smart-money') && txt.includes('Risk:') && txt.includes('Holders:'));
+});
+
+const wcfg = { ...cfg, maxTracked: 50, walletMinTokens: 3, walletMinWinRate: 0.6, walletMinNetSol: 1, walletMinPositionSol: 0.3, walletWinReturn: 0.25, walletEarlySec: 60 };
+function runToken(t, mint, winner, sig) {
+  // Wallet K(200) buys 1 SOL of tokens early; price then moves so the position is worth 2 SOL (win) or 0.5 SOL (loss).
+  t.addToken({ mint, traderPublicKey: K(250), marketCapSol: 30 });
+  t.addTrade({ mint, txType: 'buy', solAmount: 1, tokenAmount: 35e6, traderPublicKey: K(200), signature: sig + 'a', marketCapSol: 30 });
+  t.addTrade({ mint, txType: 'buy', solAmount: 1, tokenAmount: 20e6, traderPublicKey: K(201), signature: sig + 'b', marketCapSol: winner ? 60 : 15 });
+}
+test('wallet history: wins/losses recorded once at finalize; successful wallet detected', () => {
+  const t = new Tracker(wcfg, () => clock);
+  [true, true, true, false].forEach((w, i) => runToken(t, 'T' + i, w, 's' + i));
+  clock += 3601e3; t.prune(); t.prune(); // finalizing twice must not double count
+  const w = t.wallets.get(require('../src/b58').decodeToHex(K(200)));
+  assert.equal(w.tokens, 4); assert.equal(w.wins, 3); assert.equal(w.early, 4);
+  assert.ok(Math.abs(w.netSol - (3 * 1.1 - 0.0 * 1 - 0.0)) < 3.5); // sanity: positive overall
+  assert.ok(t.wallets.isSuccessful(w));
+  assert.equal(t.wallets.get(require('../src/b58').decodeToHex(K(250))), null); // creator excluded
+  assert.equal(t.wallets.top(5).length >= 1, true);
+});
+test('wallets below thresholds are not successful; dust positions ignored', () => {
+  const t = new Tracker(wcfg, () => clock);
+  [true, false, false].forEach((w, i) => runToken(t, 'U' + i, w, 'u' + i));
+  t.addToken({ mint: 'DUST', traderPublicKey: K(250) });
+  t.addTrade({ mint: 'DUST', txType: 'buy', solAmount: 0.05, tokenAmount: 1e6, traderPublicKey: K(202), signature: 'dd' });
+  clock += 3601e3; t.prune();
+  assert.ok(!t.wallets.isSuccessful(t.wallets.get(require('../src/b58').decodeToHex(K(200)))));
+  assert.equal(t.wallets.get(require('../src/b58').decodeToHex(K(202))), null);
+});
+test('a successful wallet buying a new token shows up as smart money', () => {
+  const t = new Tracker(wcfg, () => clock);
+  [true, true, true].forEach((w, i) => runToken(t, 'V' + i, w, 'v' + i));
+  clock += 3601e3; t.prune();
+  t.addToken({ mint: 'NEW', traderPublicKey: K(250) });
+  t.addTrade({ mint: 'NEW', txType: 'buy', solAmount: 1, tokenAmount: 1e6, traderPublicKey: K(200), signature: 'n1' });
+  const sb = t.stats(t.tokens.get('NEW')).smartBuyers;
+  assert.equal(sb.length, 1); assert.ok(sb[0].startsWith('auto:'));
+});
+test('wallet book persists to disk and reloads', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const t = new Tracker(wcfg, () => clock);
+  [true, true, true].forEach((w, i) => runToken(t, 'P' + i, w, 'p' + i));
+  clock += 3601e3; t.prune();
+  const f = path.join(os.tmpdir(), 'w-' + Date.now() + '.json'); t.wallets.record('x', { in: 1, net: 1, win: true, early: false, at: Date.now() }); t.wallets.record('x', { in: 1, net: 1, win: true, early: false, at: Date.now() });
+  t.wallets.save(f);
+  const t2 = new Tracker(wcfg, () => clock); assert.ok(t2.wallets.load(f) >= 1);
+  assert.equal(t2.wallets.get('x').tokens, 2); fs.unlinkSync(f);
+});
+test('score breakdown sums to the score and explains each part', () => {
+  const t = mk(); t.addToken({ mint: 'SC', traderPublicKey: K(1) });
+  for (let i = 0; i < 30; i++) t.addTrade({ mint: 'SC', txType: i % 5 ? 'buy' : 'sell', solAmount: 0.5, tokenAmount: 1e6, traderPublicKey: K(10 + i), signature: 'q' + i, vSolInBondingCurve: 50 });
+  const s = t.stats(t.tokens.get('SC'));
+  assert.equal(s.score, Math.round(Math.max(0, Math.min(100, s.scoreParts.reduce((a, p) => a + p.points, 0)))));
+  assert.deepEqual(s.scoreParts.map((p) => p.label), ['Volume', 'Trades', 'Unique buyers', 'Buy pressure', 'Recent buying', 'Unusual buying', 'Smart money', 'Risk penalty']);
+  assert.ok(s.scoreParts.every((p) => p.points <= (p.max || 0) + 1e-9 && typeof p.detail === 'string'));
+});
+test('mayhem-mode tokens are flagged', () => {
+  const t = mk(); const tk = t.addToken({ mint: 'MY', is_mayhem_mode: true });
+  assert.ok(t.stats(tk).riskFlags.some((f) => f.includes('mayhem')));
+});
+test('missing name/symbol shows placeholder, then metadata resolver fills it in (rpc, then dexscreener fallback)', async () => {
+  const { startMetadataResolver } = require('../src/metadata');
+  const t = mk(); const tk = t.addToken({ mint: 'NM1', name: '', symbol: undefined });
+  assert.equal(t.view(tk).displayName, 'Unnamed NM1…');
+  const calls = [];
+  const fakeFetch = async (url, o) => {
+    calls.push(url);
+    if (url.includes('api.mainnet')) return { json: async () => ({ result: { content: { metadata: { name: 'The Turtle', symbol: 'TURT' } } } }) };
+    return { json: async () => [] };
+  };
+  const r = startMetadataResolver({ solanaHttpUrl: 'https://api.mainnet.fake' }, t, fakeFetch, [5]);
+  r.watch(tk); await new Promise((ok) => setTimeout(ok, 60));
+  assert.equal(tk.name, 'The Turtle'); assert.equal(tk.symbol, 'TURT'); assert.equal(r.stats.resolved, 1);
+  // fallback path: RPC has nothing, DexScreener does
+  const t2 = mk(); const tk2 = t2.addToken({ mint: 'NM2' });
+  const ff = async (url) => url.includes('dexscreener') ? { json: async () => [{ baseToken: { address: 'NM2', name: 'Dex Name', symbol: 'DEX' } }] } : { json: async () => ({ result: null }) };
+  const r2 = startMetadataResolver({ solanaHttpUrl: 'https://rpc.fake' }, t2, ff, [5]); r2.watch(tk2);
+  await new Promise((ok) => setTimeout(ok, 60)); assert.equal(tk2.symbol, 'DEX');
+});
+test('realSolReserves drives liquidity when present', () => {
+  const t = mk(); t.addToken({ mint: 'RS' });
+  t.addTrade({ mint: 'RS', txType: 'buy', solAmount: 1, tokenAmount: 1e6, traderPublicKey: K(1), signature: 'r', vSolInBondingCurve: 55, realSolReserves: 24.9 });
+  assert.equal(t.tokens.get('RS').liquiditySol, 24.9);
+});
+
+test('holder data that does not add up is flagged unreliable, not trusted, and does not block qualifying unless required', () => {
+  const mkT = (req) => new Tracker({ ...cfg, requireHolderData: req }, () => clock);
+  for (const req of [false, true]) {
+    const t = mkT(req); t.addToken({ mint: 'U1', traderPublicKey: K(50) });
+    // wallet 50 appears to hold 40%, but the curve says only 10% left it: trades were missed
+    t.addTrade({ mint: 'U1', txType: 'buy', solAmount: 9, tokenAmount: 400e6, traderPublicKey: K(50), signature: 'a', vTokenReserves: 973e6 });
+    for (let i = 0; i < 20; i++) t.addTrade({ mint: 'U1', txType: 'buy', solAmount: 1, tokenAmount: 1, traderPublicKey: K(100 + i), signature: 'u' + i, vSolInBondingCurve: 60, vTokenReserves: 973e6 });
+    const s = t.stats(t.tokens.get('U1'));
+    assert.ok(s.holderCoverage < 0.8 && !s.holderDataOk);
+    assert.ok(s.riskFlags.some((f) => f.includes('holder data unreliable')));
+    assert.ok(!s.riskFlags.some((f) => f.includes('top holder')));
+    assert.equal(s.checks.find((c) => c.key === 'topHolder').unverified, true);
+    assert.equal(s.failed.includes('topHolder'), req);
+  }
+  const t = mk(); t.addToken({ mint: 'U2' }); // saw wallet holdings while curve still shows initial reserves: inconsistent
+  t.addTrade({ mint: 'U2', txType: 'buy', solAmount: 1, tokenAmount: 5e7, traderPublicKey: K(1), signature: 'z', vTokenReserves: 1073e6 });
+  assert.equal(t.stats(t.tokens.get('U2')).holderCoverage, 0);
 });

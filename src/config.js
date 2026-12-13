@@ -16,6 +16,17 @@ module.exports = {
   maxBuyerShare: n('MAX_SINGLE_BUYER_SHARE', 0.4),
   // SMART_WALLETS="addr1,label=addr2": wallets you trust. Alerts fire when one buys a tracked token.
   smartWallets: (process.env.SMART_WALLETS || '').split(',').map((x) => x.trim()).filter(Boolean),
+  dataDir: process.env.DATA_DIR || './data',
+  solanaHttpUrl: process.env.SOLANA_HTTP_URL || 'https://api.mainnet-beta.solana.com',
+  // A wallet is "successful" after enough finished positions with a good win rate and net profit.
+  walletMinTokens: n('WALLET_MIN_TOKENS', 5),
+  walletMinWinRate: n('WALLET_MIN_WIN_RATE', 0.6),
+  walletMinNetSol: n('WALLET_MIN_NET_SOL', 2),
+  walletMinPositionSol: n('WALLET_MIN_POSITION_SOL', 0.3), // ignore dust positions
+  walletWinReturn: n('WALLET_WIN_RETURN', 0.25), // a win = at least +25% on the SOL put in
+  walletEarlySec: n('WALLET_EARLY_SEC', 60),
+  minHolderCoverage: n('MIN_HOLDER_COVERAGE', 0.8),
+  requireHolderData: process.env.REQUIRE_HOLDER_DATA === 'true', // true = unreliable holder data fails the holder filters
   minBuyRatio: n('MIN_BUY_RATIO', P.ratio),
   maxAgeMin: n('MAX_AGE_MIN', P.age),
   port: n('PORT', 8080),

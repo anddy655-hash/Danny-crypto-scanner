@@ -4,7 +4,7 @@ function formatAlert(v, kind) {
   const usd = v.marketCapUsd ? ` ($${Math.round(v.marketCapUsd).toLocaleString('en-US')})` : '';
   const head = kind === 'unusual' ? '🔥 <b>Unusual buying</b>' : kind === 'smart' ? '🧠 <b>Smart-money wallet bought</b>' : '🚀 <b>Qualifying coin</b>';
   return [
-    `${head}: ${esc(v.name)} (${esc(v.symbol)})`,
+    `${head}: ${esc(v.displayName || v.name)} (${esc(v.displaySymbol || v.symbol)})`,
     `Age: ${Math.floor(v.ageSec / 60)}m`,
     `Market cap: ${v.marketCapSol.toFixed(1)} SOL${usd}`,
     `1h volume: ${v.volumeSol.toFixed(1)} SOL | trades: ${v.trades} (${v.buys}B/${v.sells}S) | buyers: ${v.uniqueBuyers}`,
@@ -20,7 +20,7 @@ function formatAlert(v, kind) {
 
 function formatLaunch(v, devBuy) {
   return [
-    `🆕 <b>New launch</b>: ${esc(v.name)} (${esc(v.symbol)})`,
+    `🆕 <b>New launch</b>: ${esc(v.displayName || v.name)} (${esc(v.displaySymbol || v.symbol)})`,
     `Market cap: ${v.marketCapSol.toFixed(1)} SOL | dev buy: ${Number(devBuy || 0).toFixed(2)} SOL`,
     `<code>${v.mint}</code>`,
     `https://pump.fun/coin/${v.mint}`,

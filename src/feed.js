@@ -17,9 +17,11 @@ function startFeed(cfg, tracker, hooks = {}) {
       status.lastMessageAt = Date.now();
       let e; try { e = JSON.parse(raw); } catch { return; }
       if (e.txType === 'create') {
+        // Only Pump.fun launches: other launchpads (e.g. pool 'bonk') never trade on the pump program.
+        if (e.pool && e.pool !== 'pump') { status.skippedOtherPools = (status.skippedOtherPools || 0) + 1; return; }
         const before = tracker.tokens.has(e.mint);
         if (tracker.addToken(e)) {
-          if (!before && hooks.onLaunch) hooks.onLaunch(tracker.tokens.get(e.mint), e);
+          if (!before) { const t = tracker.tokens.get(e.mint); if (hooks.onNew) hooks.onNew(t); if (hooks.onLaunch) hooks.onLaunch(t, e); }
         }
       }
     });

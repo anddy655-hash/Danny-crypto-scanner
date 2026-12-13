@@ -1,20 +1,31 @@
 // Pure state + analytics. No network, so it is unit-testable.
 const { decodeToHex, encode } = require('./b58');
+const { WalletBook } = require('./wallets');
 const BASE_VIRTUAL_SOL = 30; // pump.fun bonding curve starts with 30 virtual SOL
 const SUPPLY = 1e9; // every pump.fun token has 1B supply
 const toBase58 = (hex) => (/^[0-9a-f]{64}$/.test(hex) ? encode(Buffer.from(hex, 'hex')) : hex);
 // Wallets arrive as base58 (PumpPortal) or hex (on-chain); store everything as hex.
 const toHex = (k) => (!k ? '' : /^[0-9a-f]{64}$/.test(k) ? k : decodeToHex(k) || k);
 
-// 0-100 activity score: volume 30, trades 20, unique buyers 20, buy pressure 15, recent buying 10,
-// unusual bonus 5, smart-money bonus 5, high-risk penalty 15.
-// Each part is log-scaled and capped so one huge trade cannot max the score.
+// 0-100 activity score. Each part is log-scaled and capped so one huge trade cannot max the score.
+// Parts: volume 30, trades 20, unique buyers 20, buy pressure 15, recent buying 10, unusual 5, smart money 5, high-risk -15.
 const part = (v, cap) => Math.min(1, Math.log1p(Math.max(0, v)) / Math.log1p(cap));
-function score(s) {
+function scoreParts(s) {
   const ratio = s.volumeSol > 0 ? Math.max(0, (s.buyRatio - 0.3) / 0.5) : 0; // 30% buys = 0, 80% = full
-  const pts = 30 * part(s.volumeSol, 50) + 20 * part(s.trades, 100) + 20 * part(s.uniqueBuyers, 40) +
-    15 * Math.min(1, ratio) * part(s.trades, 10) + 10 * part(s.recentBuySol, 10) + (s.unusual ? 5 : 0) + (s.smartBuyers.length ? 5 : 0) - (s.risk === 'high' ? 15 : 0);
-  return Math.round(Math.max(0, Math.min(100, pts)));
+  const P = (label, max, pts, detail) => ({ label, max, points: Math.round(pts * 10) / 10, detail });
+  return [
+    P('Volume', 30, 30 * part(s.volumeSol, 50), `${s.volumeSol.toFixed(1)} SOL (full marks at 50)`),
+    P('Trades', 20, 20 * part(s.trades, 100), `${s.trades} trades (full at 100)`),
+    P('Unique buyers', 20, 20 * part(s.uniqueBuyers, 40), `${s.uniqueBuyers} buyers (full at 40)`),
+    P('Buy pressure', 15, 15 * Math.min(1, ratio) * part(s.trades, 10), `${Math.round(s.buyRatio * 100)}% of volume is buys (0 at 30%, full at 80%)`),
+    P('Recent buying', 10, 10 * part(s.recentBuySol, 10), `${s.recentBuySol.toFixed(1)} SOL bought in last 5m (full at 10)`),
+    P('Unusual buying', 5, s.unusual ? 5 : 0, s.unusual ? s.unusualReasons.join('; ') : 'none'),
+    P('Smart money', 5, s.smartBuyers.length ? 5 : 0, s.smartBuyers.length ? s.smartBuyers.join(', ') : 'none'),
+    P('Risk penalty', 0, s.risk === 'high' ? -15 : 0, s.risk === 'high' ? s.riskFlags.join('; ') : `risk ${s.risk}`),
+  ];
+}
+function score(parts) {
+  return Math.round(Math.max(0, Math.min(100, parts.reduce((a, p) => a + p.points, 0))));
 }
 
 class Tracker {
@@ -25,7 +36,8 @@ class Tracker {
     this.solUsd = null;
     this.totalLaunches = 0;
     this.pending = []; // trades seen on-chain before the launch event arrived
-    this.smart = new Map(); // hex -> label
+    this.wallets = new WalletBook(cfg);
+    this.smart = new Map(); // hex -> label (configured wallets)
     for (const w of cfg.smartWallets || []) {
       const [a, b] = w.includes('=') ? w.split('=') : [null, w];
       const hex = decodeToHex((b || '').trim());
@@ -39,9 +51,10 @@ class Tracker {
     if (t) return t;
     const now = this.now();
     t = {
-      mint: e.mint, name: e.name || '?', symbol: e.symbol || '?',
+      mint: e.mint, name: (e.name || '').trim() || '?', symbol: (e.symbol || '').trim() || '?',
       createdAt: now, lastTradeAt: now,
-      creator: toHex(e.traderPublicKey),
+      creator: toHex(e.traderPublicKey), curve: e.bondingCurveKey || '', uri: e.uri || '', pool: e.pool || 'pump',
+      vTok: Number(e.vTokensInBondingCurve) || 1073e6, mayhem: !!e.is_mayhem_mode, metaTries: 0, finalized: false, pos: new Map(),
       marketCapSol: Number(e.marketCapSol) || 0,
       liquiditySol: Math.max(0, (Number(e.vSolInBondingCurve) || BASE_VIRTUAL_SOL) - BASE_VIRTUAL_SOL),
       trades: [], balances: new Map(), seen: new Set(), alerted: false, spikeAlerted: false, smartAlerted: false,
@@ -66,9 +79,16 @@ class Tracker {
     const tok = Number(e.tokenAmount) || 0;
     t.trades.push({ ts, sol: Number(e.solAmount) || 0, tok, buy, who });
     if (who && tok) t.balances.set(who, (t.balances.get(who) || 0) + (buy ? tok : -tok));
+    if (who) {
+      let p = t.pos.get(who);
+      if (!p) { p = { in: 0, out: 0, firstTs: ts }; t.pos.set(who, p); }
+      if (buy) p.in += Number(e.solAmount) || 0; else p.out += Number(e.solAmount) || 0;
+    }
     t.lastTradeAt = ts;
     if (e.marketCapSol !== undefined) t.marketCapSol = Number(e.marketCapSol) || t.marketCapSol;
-    if (e.vSolInBondingCurve !== undefined) t.liquiditySol = Math.max(0, Number(e.vSolInBondingCurve) - BASE_VIRTUAL_SOL);
+    if (e.vTokenReserves !== undefined) t.vTok = Number(e.vTokenReserves);
+    if (e.realSolReserves !== undefined) t.liquiditySol = Math.max(0, Number(e.realSolReserves));
+    else if (e.vSolInBondingCurve !== undefined) t.liquiditySol = Math.max(0, Number(e.vSolInBondingCurve) - BASE_VIRTUAL_SOL);
     return true;
   }
 
@@ -89,8 +109,23 @@ class Tracker {
     for (const [m, t] of this.tokens) {
       t.trades = t.trades.filter((x) => x.ts >= cut);
       if (t.seen.size > 5000) t.seen.clear();
-      if (t.lastTradeAt < cut && t.createdAt < cut) this.tokens.delete(m);
+      if (this.now() - t.createdAt >= this.cfg.windowMs) this.finalize(t);
+      if (t.lastTradeAt < cut && t.createdAt < cut) { this.finalize(t); this.tokens.delete(m); }
     }
+  }
+
+  // Turn each wallet's position in a token into a recorded win/loss (once per token).
+  finalize(t) {
+    if (t.finalized) return;
+    t.finalized = true;
+    const c = this.cfg, price = t.marketCapSol / SUPPLY;
+    for (const [who, p] of t.pos) {
+      if (who === t.creator || p.in < c.walletMinPositionSol) continue;
+      const hold = Math.max(0, t.balances.get(who) || 0) * price;
+      const net = p.out + hold - p.in;
+      this.wallets.record(who, { in: p.in, net, win: net / p.in >= c.walletWinReturn, early: p.firstTs - t.createdAt <= c.walletEarlySec * 1000, at: this.now() });
+    }
+    t.pos = new Map();
   }
 
   evict() {
@@ -99,6 +134,7 @@ class Tracker {
     const removed = [];
     while (this.tokens.size > this.cfg.maxTracked) {
       const t = sorted.shift();
+      if (this.now() - t.createdAt >= 10 * 60000) this.finalize(t);
       this.tokens.delete(t.mint);
       removed.push(t.mint);
     }
@@ -131,15 +167,24 @@ class Tracker {
     if (independentBuyers >= c.minIndependentBuyers && maxShare <= c.maxBuyerShare && spRatio >= c.spikeMinBuyRatio) {
       spikeReasons.push(`${independentBuyers} independent wallets bought in ${c.spikeWindowMs / 60000}m`);
     }
-    const smartBuyers = [...new Set(w.filter((x) => x.buy && this.smart.has(x.who)).map((x) => x.who))].map((h) => this.smart.get(h));
+    const smartBuyers = [...new Set(w.filter((x) => x.buy).map((x) => x.who))]
+      .map((h) => this.smart.get(h) || (this.wallets.successful(h) ? 'auto:' + toBase58(h).slice(0, 4) : null)).filter(Boolean);
     // Holder concentration from observed trades since launch (excludes the bonding curve itself).
     const holders = [...t.balances.entries()].filter(([, v]) => v > 1).sort((a, b) => b[1] - a[1]);
     const pct = (v) => (v / SUPPLY) * 100;
     const topHolderPct = holders.length ? pct(holders[0][1]) : 0;
     const top10Pct = pct(holders.slice(0, 10).reduce((a, [, v]) => a + v, 0));
     const creatorPct = pct(Math.max(0, t.balances.get(t.creator) || 0));
+    // Integrity check: tokens that left the bonding curve = 1,073M virtual - current virtual reserve.
+    // If the wallets we saw hold less than that, we missed trades and holder % is a lower bound.
+    const outside = 1073e6 - t.vTok;
+    const seenHeld = holders.reduce((a, [, v]) => a + v, 0);
+    // Coverage = how closely the wallets we saw add up to what left the curve (1 = exact, 0 = unrelated).
+    // Missed trades (a dropped websocket frame) make it fall; so do token transfers we cannot see.
+    const holderCoverage = outside < 1e6 ? (seenHeld > 1e6 ? 0 : 1) : Math.max(0, 1 - Math.abs(seenHeld - outside) / outside);
+    const holderDataOk = holderCoverage >= c.minHolderCoverage;
     const s = {
-      independentBuyers, maxBuyerShare: maxShare, smartBuyers, topHolderPct, top10Pct, creatorPct, holders: holders.length,
+      holderCoverage, holderDataOk, independentBuyers, maxBuyerShare: maxShare, smartBuyers, topHolderPct, top10Pct, creatorPct, holders: holders.length,
       volumeSol: sum(w), buyVolumeSol: sum(buys), sellVolumeSol: sum(w) - sum(buys),
       trades: w.length, buys: buys.length, sells: w.length - buys.length,
       uniqueBuyers: new Set(buys.map((x) => x.who)).size,
@@ -155,21 +200,26 @@ class Tracker {
       { key: 'trades', label: 'Trades', value: s.trades, min: c.minTrades, unit: '', pass: s.trades >= c.minTrades },
       { key: 'buyers', label: 'Unique buyers', value: s.uniqueBuyers, min: c.minUniqueBuyers, unit: '', pass: s.uniqueBuyers >= c.minUniqueBuyers },
       { key: 'buyRatio', label: 'Buy ratio', value: s.buyRatio, min: c.minBuyRatio, unit: '', pass: s.buyRatio >= c.minBuyRatio },
-      { key: 'topHolder', label: 'Top holder', value: topHolderPct, max: c.maxTopHolderPct, unit: '%', pass: topHolderPct <= c.maxTopHolderPct },
-      { key: 'top10', label: 'Top 10 holders', value: top10Pct, max: c.maxTop10HolderPct, unit: '%', pass: top10Pct <= c.maxTop10HolderPct },
+      { key: 'topHolder', label: 'Top holder', value: topHolderPct, max: c.maxTopHolderPct, unit: '%', unverified: !holderDataOk, pass: topHolderPct <= c.maxTopHolderPct || (!holderDataOk && !c.requireHolderData) },
+      { key: 'top10', label: 'Top 10 holders', value: top10Pct, max: c.maxTop10HolderPct, unit: '%', unverified: !holderDataOk, pass: top10Pct <= c.maxTop10HolderPct || (!holderDataOk && !c.requireHolderData) },
       { key: 'age', label: 'Age', value: ageMin, max: c.maxAgeMin, unit: 'min', pass: ageMin <= c.maxAgeMin },
     ];
     const flags = [];
     if (t.liquiditySol < c.minLiquiditySol) flags.push(`low liquidity ${t.liquiditySol.toFixed(1)} SOL`);
-    if (topHolderPct > c.maxTopHolderPct) flags.push(`top holder ${topHolderPct.toFixed(0)}%`);
-    if (top10Pct > c.maxTop10HolderPct) flags.push(`top 10 hold ${top10Pct.toFixed(0)}%`);
-    if (creatorPct > 10) flags.push(`creator holds ${creatorPct.toFixed(0)}%`);
+    if (holderDataOk) {
+      if (topHolderPct > c.maxTopHolderPct) flags.push(`top holder ${topHolderPct.toFixed(0)}%`);
+      if (top10Pct > c.maxTop10HolderPct) flags.push(`top 10 hold ${top10Pct.toFixed(0)}%`);
+      if (creatorPct > 10) flags.push(`creator holds ${creatorPct.toFixed(0)}%`);
+    }
     if (s.trades >= 10 && s.buyRatio < 0.4) flags.push('heavy selling');
+    if (!holderDataOk) flags.push(`holder data unreliable (${Math.round(holderCoverage * 100)}% match)`);
+    if (t.mayhem) flags.push('mayhem-mode token (AI agent holds ~half the supply)');
     s.riskFlags = flags;
-    s.risk = flags.length >= 3 || topHolderPct > 40 || creatorPct > 30 ? 'high' : flags.length ? 'medium' : 'low';
+    s.risk = flags.length >= 3 || (holderDataOk && (topHolderPct > 40 || creatorPct > 30)) ? 'high' : flags.length ? 'medium' : 'low';
     s.failed = s.checks.filter((k) => !k.pass).map((k) => k.key);
     s.qualifies = s.failed.length === 0;
-    s.score = score(s);
+    s.scoreParts = scoreParts(s);
+    s.score = score(s.scoreParts);
     return s;
   }
 
@@ -177,7 +227,8 @@ class Tracker {
     const s = this.stats(t);
     const u = this.solUsd;
     return {
-      mint: t.mint, name: t.name, symbol: t.symbol, creator: toBase58(t.creator),
+      mint: t.mint, name: t.name, symbol: t.symbol,
+      displayName: t.name === '?' ? `Unnamed ${t.mint.slice(0, 4)}…` : t.name, displaySymbol: t.symbol === '?' ? t.mint.slice(0, 4) : t.symbol, creator: toBase58(t.creator), uri: t.uri, nameResolved: t.name !== '?' && t.symbol !== '?', mayhem: t.mayhem,
       ageSec: Math.floor((this.now() - t.createdAt) / 1000),
       marketCapSol: t.marketCapSol, marketCapUsd: u ? t.marketCapSol * u : null,
       liquiditySol: t.liquiditySol, volumeUsd: u ? s.volumeSol * u : null,
@@ -191,6 +242,7 @@ class Tracker {
       solUsd: this.solUsd, tracked: list.length, totalLaunches: this.totalLaunches,
       topByScore: [...new Set(list.filter((x) => x.trades > 0).sort((a, b) => b.score - a.score).map((x) => x.mint))].slice(0, 10),
       failCounts: Object.fromEntries(['volume', 'liquidity', 'trades', 'buyers', 'buyRatio', 'topHolder', 'top10', 'age'].map((k) => [k, list.filter((x) => x.failed.includes(k)).length])),
+      wallets: this.wallets.counts(),
       hour: {
         launches: list.filter((x) => x.ageSec <= 3600).length,
         volumeSol: list.reduce((s, x) => s + x.volumeSol, 0),

@@ -4,11 +4,17 @@ const path = require('path');
 const cfg = require('./config');
 const { Tracker } = require('./tracker');
 const { startFeed } = require('./feed');
+const { startMetadataResolver } = require('./metadata');
 const { startTradeFeed } = require('./onchain');
 const { makeNotifier, formatAlert, formatLaunch, formatStats } = require('./telegram');
 
 const tracker = new Tracker(cfg);
 const notifier = makeNotifier(cfg);
+const walletFile = require('path').join(cfg.dataDir, 'wallets.json');
+console.log(`wallet history loaded: ${tracker.wallets.load(walletFile)} wallets from ${walletFile}`);
+const saveWallets = () => { try { tracker.wallets.save(walletFile); } catch (e) { console.error('wallet save failed:', e.message); } };
+setInterval(saveWallets, 60000).unref();
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { saveWallets(); process.exit(0); });
 const startedAt = Date.now();
 const recentAlerts = [];
 
@@ -36,6 +42,7 @@ function onLaunch(t, e) {
   if (!cfg.notifyLaunches || t.launchAlerted) return;
   const dev = Number(e.solAmount) || 0;
   if (dev < cfg.launchMinDevBuySol) return;
+  if (t.name === '?' && !t.launchWaited) { t.launchWaited = true; setTimeout(() => onLaunch(t, e), 6000).unref(); return; } // let the name resolve first
   const cutoff = Date.now() - 3600e3;
   while (launchSent.length && launchSent[0] < cutoff) launchSent.shift();
   if (launchSent.length >= cfg.launchMaxPerHour) return;
@@ -45,7 +52,8 @@ function onLaunch(t, e) {
   notifier.send(formatLaunch(v, dev));
 }
 
-const feed = startFeed(cfg, tracker, { onLaunch });
+const meta = startMetadataResolver(cfg, tracker);
+const feed = startFeed(cfg, tracker, { onLaunch, onNew: meta.watch });
 const tradeFeed = startTradeFeed(cfg, (e) => { const t = tracker.addTrade(e); if (t) check(t).catch(console.error); });
 
 if (cfg.statsIntervalMin > 0) {
@@ -87,6 +95,7 @@ http.createServer((req, res) => {
   if (url === '/api/tokens') {
     return json({
       ...tracker.snapshot(),
+      meta: meta.stats, walletBook: { ...tracker.wallets.counts(), top: tracker.wallets.top(15).map((w) => ({ ...w, who: require('./b58').encode(Buffer.from(w.who, 'hex')) })) },
       feed, tradeFeed, preset: cfg.presetName, telegram: notifier.state, alerts: recentAlerts, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       filters: { minVolumeSol: cfg.minVolumeSol, minLiquiditySol: cfg.minLiquiditySol, minTrades: cfg.minTrades, minUniqueBuyers: cfg.minUniqueBuyers, minBuyRatio: cfg.minBuyRatio, maxTopHolderPct: cfg.maxTopHolderPct, maxTop10HolderPct: cfg.maxTop10HolderPct, minIndependentBuyers: cfg.minIndependentBuyers, smartWallets: tracker.smart.size, maxAgeMin: cfg.maxAgeMin },
     });
