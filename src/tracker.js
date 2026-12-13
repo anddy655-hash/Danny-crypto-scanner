@@ -1,6 +1,16 @@
 // Pure state + analytics. No network, so it is unit-testable.
 const BASE_VIRTUAL_SOL = 30; // pump.fun bonding curve starts with 30 virtual SOL
 
+// 0-100 activity score: volume 30, trades 20, unique buyers 20, buy pressure 15, recent buying 10, unusual bonus 5.
+// Each part is log-scaled and capped so one huge trade cannot max the score.
+const part = (v, cap) => Math.min(1, Math.log1p(Math.max(0, v)) / Math.log1p(cap));
+function score(s) {
+  const ratio = s.volumeSol > 0 ? Math.max(0, (s.buyRatio - 0.3) / 0.5) : 0; // 30% buys = 0, 80% = full
+  const pts = 30 * part(s.volumeSol, 50) + 20 * part(s.trades, 100) + 20 * part(s.uniqueBuyers, 40) +
+    15 * Math.min(1, ratio) * part(s.trades, 10) + 10 * part(s.recentBuySol, 10) + (s.unusual ? 5 : 0);
+  return Math.round(Math.min(100, pts));
+}
+
 class Tracker {
   constructor(cfg, now = () => Date.now()) {
     this.cfg = cfg;
@@ -88,8 +98,20 @@ class Tracker {
       recentBuySol: spBuySol, recentBuyRatio: spRatio,
       unusual: spikeReasons.length > 0, unusualReasons: spikeReasons,
     };
-    s.qualifies = s.volumeSol >= c.minVolumeSol && t.liquiditySol >= c.minLiquiditySol &&
-      s.trades >= c.minTrades && s.uniqueBuyers >= c.minUniqueBuyers;
+    s.buyRatio = s.volumeSol > 0 ? s.buyVolumeSol / s.volumeSol : 0;
+    const ageMin = (now - t.createdAt) / 60000;
+    // Every filter is evaluated independently so the dashboard can show exactly which ones a token fails.
+    s.checks = [
+      { key: 'volume', label: 'Volume', value: s.volumeSol, min: c.minVolumeSol, unit: 'SOL', pass: s.volumeSol >= c.minVolumeSol },
+      { key: 'liquidity', label: 'Liquidity', value: t.liquiditySol, min: c.minLiquiditySol, unit: 'SOL', pass: t.liquiditySol >= c.minLiquiditySol },
+      { key: 'trades', label: 'Trades', value: s.trades, min: c.minTrades, unit: '', pass: s.trades >= c.minTrades },
+      { key: 'buyers', label: 'Unique buyers', value: s.uniqueBuyers, min: c.minUniqueBuyers, unit: '', pass: s.uniqueBuyers >= c.minUniqueBuyers },
+      { key: 'buyRatio', label: 'Buy ratio', value: s.buyRatio, min: c.minBuyRatio, unit: '', pass: s.buyRatio >= c.minBuyRatio },
+      { key: 'age', label: 'Age', value: ageMin, max: c.maxAgeMin, unit: 'min', pass: ageMin <= c.maxAgeMin },
+    ];
+    s.failed = s.checks.filter((k) => !k.pass).map((k) => k.key);
+    s.qualifies = s.failed.length === 0;
+    s.score = score(s);
     return s;
   }
 
@@ -109,6 +131,8 @@ class Tracker {
     const list = [...this.tokens.values()].map((t) => this.view(t));
     return {
       solUsd: this.solUsd, tracked: list.length, totalLaunches: this.totalLaunches,
+      topByScore: list.filter((x) => x.trades > 0).sort((a, b) => b.score - a.score).slice(0, 10).map((x) => x.mint),
+      failCounts: Object.fromEntries(['volume', 'liquidity', 'trades', 'buyers', 'buyRatio', 'age'].map((k) => [k, list.filter((x) => x.failed.includes(k)).length])),
       hour: {
         launches: list.filter((x) => x.ageSec <= 3600).length,
         volumeSol: list.reduce((s, x) => s + x.volumeSol, 0),

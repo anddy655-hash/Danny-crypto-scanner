@@ -4,6 +4,7 @@ const path = require('path');
 const cfg = require('./config');
 const { Tracker } = require('./tracker');
 const { startFeed } = require('./feed');
+const { startTradeFeed } = require('./onchain');
 const { makeNotifier, formatAlert, formatLaunch, formatStats } = require('./telegram');
 
 const tracker = new Tracker(cfg);
@@ -43,7 +44,8 @@ function onLaunch(t, e) {
   notifier.send(formatLaunch(v, dev));
 }
 
-const feed = startFeed(cfg, tracker, { onTrade: (t) => check(t).catch(console.error), onLaunch });
+const feed = startFeed(cfg, tracker, { onLaunch });
+const tradeFeed = startTradeFeed(cfg, (e) => { const t = tracker.addTrade(e); if (t) check(t).catch(console.error); });
 
 if (cfg.statsIntervalMin > 0) {
   setInterval(() => notifier.send(formatStats(tracker.snapshot())), cfg.statsIntervalMin * 60000).unref();
@@ -52,7 +54,7 @@ if (cfg.statsIntervalMin > 0) {
 // Tell the user once if the feed stays down, and once when it recovers.
 let downAlerted = false, downSince = null;
 setInterval(() => {
-  if (feed.connected) {
+  if (feed.connected && tradeFeed.connected) {
     if (downAlerted) notifier.send('✅ Scanner feed reconnected.');
     downAlerted = false; downSince = null; return;
   }
@@ -84,8 +86,8 @@ http.createServer((req, res) => {
   if (url === '/api/tokens') {
     return json({
       ...tracker.snapshot(),
-      feed: feed, telegram: notifier.state, alerts: recentAlerts, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
-      filters: { minVolumeSol: cfg.minVolumeSol, minLiquiditySol: cfg.minLiquiditySol, minTrades: cfg.minTrades, minUniqueBuyers: cfg.minUniqueBuyers },
+      feed, tradeFeed, preset: cfg.presetName, telegram: notifier.state, alerts: recentAlerts, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+      filters: { minVolumeSol: cfg.minVolumeSol, minLiquiditySol: cfg.minLiquiditySol, minTrades: cfg.minTrades, minUniqueBuyers: cfg.minUniqueBuyers, minBuyRatio: cfg.minBuyRatio, maxAgeMin: cfg.maxAgeMin },
     });
   }
   const file = path.join(__dirname, '..', 'public', url === '/' ? 'index.html' : url);
