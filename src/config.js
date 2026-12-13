@@ -22,6 +22,7 @@ module.exports = {
   walletMinTokens: n('WALLET_MIN_TOKENS', 5),
   walletMinWinRate: n('WALLET_MIN_WIN_RATE', 0.6),
   walletMinNetSol: n('WALLET_MIN_NET_SOL', 2),
+  walletFinalizeMin: n('WALLET_FINALIZE_MIN', 30), // a position is scored when its token is this old
   walletMinPositionSol: n('WALLET_MIN_POSITION_SOL', 0.3), // ignore dust positions
   walletWinReturn: n('WALLET_WIN_RETURN', 0.25), // a win = at least +25% on the SOL put in
   walletEarlySec: n('WALLET_EARLY_SEC', 60),

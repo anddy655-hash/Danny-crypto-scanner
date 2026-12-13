@@ -8,10 +8,12 @@ class WalletBook {
 
   record(who, o) {
     let w = this.map.get(who);
-    if (!w) { w = { tokens: 0, wins: 0, netSol: 0, spentSol: 0, early: 0, last: 0 }; this.map.set(who, w); }
+    if (!w) { w = { tokens: 0, wins: 0, netSol: 0, spentSol: 0, early: 0, last: 0, recent: [] }; this.map.set(who, w); }
     w.tokens++; w.spentSol += o.in; w.netSol += o.net; w.last = o.at;
     if (o.win) w.wins++;
     if (o.early) w.early++;
+    (w.recent = w.recent || []).unshift({ mint: o.mint, symbol: o.symbol, in: +o.in.toFixed(3), net: +o.net.toFixed(3), win: !!o.win, early: !!o.early, at: o.at });
+    w.recent.length = Math.min(w.recent.length, 20);
     this.dirty = true;
   }
 
@@ -26,6 +28,11 @@ class WalletBook {
     return [...this.map.entries()].filter(([, w]) => this.isSuccessful(w))
       .sort((a, b) => b[1].netSol - a[1].netSol).slice(0, n)
       .map(([who, w]) => ({ who, ...w, winRate: w.wins / w.tokens }));
+  }
+  // Best wallets so far, qualified or not, with their real finished-position record.
+  leaders(n = 10) {
+    return [...this.map.entries()].filter(([, w]) => w.tokens >= 2).sort((a, b) => b[1].netSol - a[1].netSol).slice(0, n)
+      .map(([who, w]) => ({ who, ...w, winRate: w.wins / w.tokens, qualified: this.isSuccessful(w) }));
   }
   counts() {
     let successful = 0;

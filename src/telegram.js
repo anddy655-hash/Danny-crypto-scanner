@@ -2,14 +2,15 @@ const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt
 
 function formatAlert(v, kind) {
   const usd = v.marketCapUsd ? ` ($${Math.round(v.marketCapUsd).toLocaleString('en-US')})` : '';
-  const head = kind === 'unusual' ? '🔥 <b>Unusual buying</b>' : kind === 'smart' ? '🧠 <b>Smart-money wallet bought</b>' : '🚀 <b>Qualifying coin</b>';
+  const head = kind === 'risk' ? '⚠️ <b>HIGH-RISK WARNING</b>' : kind === 'unusual' ? '🔥 <b>Unusual buying</b>' : kind === 'smart' ? '🧠 <b>Smart-money wallet bought</b>' : '🚀 <b>Qualifying coin</b>';
   return [
     `${head}: ${esc(v.displayName || v.name)} (${esc(v.displaySymbol || v.symbol)})`,
     `Age: ${Math.floor(v.ageSec / 60)}m`,
     `Market cap: ${v.marketCapSol.toFixed(1)} SOL${usd}`,
     `1h volume: ${v.volumeSol.toFixed(1)} SOL | trades: ${v.trades} (${v.buys}B/${v.sells}S) | buyers: ${v.uniqueBuyers}`,
     `Liquidity: ${v.liquiditySol.toFixed(1)} SOL`,
-    `Score: ${v.score}/100 | Risk: ${v.risk}${v.riskFlags.length ? ' (' + esc(v.riskFlags.join(', ')) + ')' : ''}`,
+    v.risk === 'high' && kind !== 'risk' ? '⚠️ HIGH RISK, see reasons below' : '',
+    `Score: ${v.score}/100 | Risk: ${v.risk}${v.riskFlags.length ? ' (' + esc(v.riskFlags.join('; ')) + ')' : ''}`,
     `Holders: top ${v.topHolderPct.toFixed(0)}%, top 10 ${v.top10Pct.toFixed(0)}% | independent buyers (5m): ${v.independentBuyers}`,
     v.smartBuyers.length ? `Smart wallets: ${esc(v.smartBuyers.join(', '))}` : '',
     v.unusual ? `Signal: ${esc(v.unusualReasons.join('; '))}` : '',

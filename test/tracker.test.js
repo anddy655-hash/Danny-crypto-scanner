@@ -259,3 +259,40 @@ test('holder data that does not add up is flagged unreliable, not trusted, and d
   t.addTrade({ mint: 'U2', txType: 'buy', solAmount: 1, tokenAmount: 5e7, traderPublicKey: K(1), signature: 'z', vTokenReserves: 1073e6 });
   assert.equal(t.stats(t.tokens.get('U2')).holderCoverage, 0);
 });
+
+test('soft flags alone (low liquidity, unreliable data, mayhem) never make a token high risk', () => {
+  const t = mk(); const tk = t.addToken({ mint: 'SOFT', is_mayhem_mode: true });
+  clock += 200e3; // not "young" any more, so low liquidity is reported
+  t.addTrade({ mint: 'SOFT', txType: 'buy', solAmount: 1, tokenAmount: 5e7, traderPublicKey: K(1), signature: 's', vTokenReserves: 1073e6 });
+  const s = t.stats(tk);
+  assert.ok(s.riskFlags.length >= 3 && s.riskDetail.every((r) => r.level === 'info'));
+  assert.equal(s.risk, 'medium');
+});
+test('severe reasons make a token high risk: dominant holder, creator bag, liquidity collapse', () => {
+  const t = mk(); const tk = t.addToken({ mint: 'SEV', traderPublicKey: K(7) });
+  t.addTrade({ mint: 'SEV', txType: 'buy', solAmount: 10, tokenAmount: 450e6, traderPublicKey: K(8), signature: 'a', vTokenReserves: 623e6, realSolReserves: 40 });
+  let s = t.stats(tk);
+  assert.equal(s.risk, 'high'); assert.ok(s.riskFlags[0].includes('one wallet holds 45%'));
+  const t2 = mk(); const tk2 = t2.addToken({ mint: 'RUG' });
+  t2.addTrade({ mint: 'RUG', txType: 'buy', solAmount: 20, tokenAmount: 1e6, traderPublicKey: K(1), signature: 'r1', realSolReserves: 30, vTokenReserves: 1072e6 });
+  t2.addTrade({ mint: 'RUG', txType: 'sell', solAmount: 29, tokenAmount: 1e6, traderPublicKey: K(1), signature: 'r2', realSolReserves: 1, vTokenReserves: 1073e6 });
+  s = t2.stats(tk2);
+  assert.equal(s.risk, 'high'); assert.ok(s.riskFlags.some((f) => f.includes('possible rug')));
+});
+test('high-risk list in snapshot, and the warning alert text carries every reason', () => {
+  const t = mk(); const tk = t.addToken({ mint: 'HR', name: 'Bad', symbol: 'BAD', traderPublicKey: K(7) });
+  t.addTrade({ mint: 'HR', txType: 'buy', solAmount: 10, tokenAmount: 450e6, traderPublicKey: K(8), signature: 'a', vTokenReserves: 623e6 });
+  assert.deepEqual(t.snapshot().highRisk, ['HR']);
+  const txt = formatAlert(t.view(tk), 'risk');
+  assert.ok(txt.includes('HIGH-RISK WARNING') && txt.includes('one wallet holds 45%'));
+  assert.ok(formatAlert(t.view(tk), 'qualifying').includes('HIGH RISK'));
+});
+test('wallet leaders list real finished positions with per-token history', () => {
+  const t = new Tracker({ ...wcfg, walletFinalizeMin: 30 }, () => clock);
+  [true, true, false].forEach((w, i) => runToken(t, 'L' + i, w, 'l' + i));
+  clock += 31 * 60e3; t.prune();
+  const L = t.wallets.leaders(5); const me = L.find((x) => x.who === require('../src/b58').decodeToHex(K(200)));
+  assert.ok(me && me.tokens === 3 && me.recent.length === 3 && me.recent[0].mint && typeof me.recent[0].net === 'number');
+  assert.equal(me.qualified, true); // 3 tokens, 2 wins (67%), net > 1 with wcfg thresholds
+  assert.equal(t.wallets.leaders(5).every((x) => x.tokens >= 2), true);
+});

@@ -29,6 +29,7 @@ async function check(t) {
   const out = [];
   if (s.unusual && !t.spikeAlerted && s.trades >= 3) { t.spikeAlerted = true; out.push('unusual'); }
   if (s.smartBuyers.length && !t.smartAlerted) { t.smartAlerted = true; out.push('smart'); }
+  if (s.risk === 'high' && s.trades >= 15 && !t.riskAlerted) { t.riskAlerted = true; out.push('risk'); }
   if (s.qualifies && !t.alerted) { t.alerted = true; out.push('qualifying'); }
   for (const k of out) {
     const v = tracker.view(t);
@@ -92,10 +93,16 @@ http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   const json = (o) => { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(o)); };
   if (url === '/health') return json({ ok: true });
+  if (url.startsWith('/api/wallet/')) {
+    const hex = require('./b58').decodeToHex(decodeURIComponent(url.slice(12)));
+    const w = hex && tracker.wallets.get(hex);
+    if (!w) { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{"error":"no history for this wallet"}'); }
+    return json({ ...w, winRate: w.wins / w.tokens, successful: tracker.wallets.isSuccessful(w) });
+  }
   if (url === '/api/tokens') {
     return json({
       ...tracker.snapshot(),
-      meta: meta.stats, walletBook: { ...tracker.wallets.counts(), top: tracker.wallets.top(15).map((w) => ({ ...w, who: require('./b58').encode(Buffer.from(w.who, 'hex')) })) },
+      meta: meta.stats, walletBook: { ...tracker.wallets.counts(), top: tracker.wallets.leaders(15).map((w) => ({ ...w, who: require('./b58').encode(Buffer.from(w.who, 'hex')) })) },
       feed, tradeFeed, preset: cfg.presetName, telegram: notifier.state, alerts: recentAlerts, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       filters: { minVolumeSol: cfg.minVolumeSol, minLiquiditySol: cfg.minLiquiditySol, minTrades: cfg.minTrades, minUniqueBuyers: cfg.minUniqueBuyers, minBuyRatio: cfg.minBuyRatio, maxTopHolderPct: cfg.maxTopHolderPct, maxTop10HolderPct: cfg.maxTop10HolderPct, minIndependentBuyers: cfg.minIndependentBuyers, smartWallets: tracker.smart.size, maxAgeMin: cfg.maxAgeMin },
     });

@@ -25,15 +25,18 @@ th{color:#9aa7b4;font-weight:500;cursor:pointer}tr:hover td{background:#131922}
 .det td{background:#0f141b;white-space:normal;padding:10px 16px}.det table{min-width:0;width:auto}.det td,.det th{border:0;padding:2px 14px 2px 0;background:none}
 .bar2{display:inline-block;height:6px;background:#3b82f6;border-radius:3px;vertical-align:middle}
 tr.row{cursor:pointer}.wl{padding:0 20px 12px}.wl h2{font-size:14px;margin:6px 0;color:#9aa7b4;font-weight:500}.wl table{min-width:0}
+.warn{margin:0 20px 12px;border:1px solid #6b2229;background:#2a1215;border-radius:8px;padding:10px 14px}.warn h2{margin:0 0 6px;font-size:14px;color:#f87171}.warn li{padding:3px 0}.warn .why2{color:#fca5a5}
+.warn.none{border-color:#222b36;background:#161b22}.warn.none h2{color:#9aa7b4}
 .g{color:#4ade80}.r{color:#f87171}.muted{color:#9aa7b4}
 </style></head><body>
 <header><h1>Danny Crypto Scanner <span class="muted">· Pump.fun · alerts only</span></h1>
 <div><span id="feed" class="pill">feed…</span> <span id="tg" class="pill">telegram…</span> <span id="sol" class="pill"></span></div></header>
 <div class="cards" id="cards"></div>
+<div class="warn" id="warn"></div>
 <div class="top"><h2>Top 10 by activity score</h2><ol id="top"></ol></div>
 <div class="why"><h2>Tokens currently failing each filter</h2><div id="why"></div></div>
 <div class="wl"><h2 id="wlh">Successful wallets</h2><div id="wl"></div></div>
-<div class="bar"><label>Show <select id="f"><option value="all">all tracked</option><option value="q">qualifying</option><option value="u">unusual buying</option><option value="t">top 10</option></select></label>
+<div class="bar"><label>Show <select id="f"><option value="all">all tracked</option><option value="q">qualifying</option><option value="u">unusual buying</option><option value="t">top 10</option><option value="h">high risk</option></select></label>
 <span id="flt"></span></div>
 <div class="wrap"><table><thead><tr>
 <th data-k="score">Score</th><th data-k="name">Token</th><th data-k="mint">Contract</th><th data-k="ageSec">Age</th><th data-k="volumeSol">1h volume</th><th data-k="marketCapSol">Market cap</th><th data-k="liquiditySol">Liquidity</th><th data-k="trades">Trades (B/S)</th><th data-k="uniqueBuyers">Buyers</th><th data-k="riskRank">Risk</th><th>Signals</th><th>Failed filters</th>
@@ -60,11 +63,13 @@ function render(){
  const f=d.filters;$('flt').textContent=`Preset ${d.preset}: volume ≥ ${f.minVolumeSol} SOL, liquidity ≥ ${f.minLiquiditySol} SOL, trades ≥ ${f.minTrades}, buyers ≥ ${f.minUniqueBuyers}, buy ratio ≥ ${Math.round(f.minBuyRatio*100)}%, top holder ≤ ${f.maxTopHolderPct}%, top 10 ≤ ${f.maxTop10HolderPct}%, smart wallets watched: ${f.smartWallets}, age ≤ ${f.maxAgeMin}m`;
  const by=Object.fromEntries(d.tokens.map(x=>[x.mint,x]));
  $('top').innerHTML=d.topByScore.map(m=>by[m]).map(x=>`<li><span class="sc" title="${esc(x.scoreParts.map(p=>p.label+' '+p.points+(p.max?'/'+p.max:'')).join(' | '))}">${x.score}</span> <a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.displayName)}</a> <span class="muted">${esc(x.displaySymbol)} · why: ${x.scoreParts.filter(p=>p.points>0).sort((a,b)=>b.points-a.points).slice(0,3).map(p=>p.label.toLowerCase()+' +'+Math.round(p.points)).join(', ')} · age ${age(x.ageSec)} · mcap ${x.marketCapSol.toFixed(0)} SOL · ${x.volumeSol.toFixed(1)} SOL vol · ${x.trades} trades · ${x.uniqueBuyers} buyers</span> <span class="risk ${x.risk}">${x.risk}</span>${x.smartBuyers.length?'<span class="tag s">SMART</span>':''}${x.unusual?'<span class="tag u">UNUSUAL</span>':''}</li>`).join('')||'<li class="muted">No trades seen yet…</li>';
- const wb=d.walletBook;$('wlh').textContent=`Successful wallets: ${wb.successful} of ${wb.wallets} wallets tracked`;
- $('wl').innerHTML=wb.top.length?`<table><thead><tr><th>Wallet</th><th>Tokens</th><th>Win rate</th><th>Net SOL</th><th>Early entries</th></tr></thead><tbody>${wb.top.map(w=>`<tr><td class="mint">${w.who.slice(0,6)}…${w.who.slice(-4)}</td><td>${w.tokens}</td><td>${Math.round(w.winRate*100)}%</td><td class="${w.netSol>=0?'g':'r'}">${w.netSol.toFixed(1)}</td><td>${w.early}</td></tr>`).join('')}</tbody></table>`:'<span class="muted">None yet. History builds as watched tokens finish their first hour; needs 5+ finished positions per wallet.</span>';
+ const hr=d.highRisk.map(m=>by[m]);$('warn').className='warn'+(hr.length?'':' none');
+ $('warn').innerHTML=hr.length?`<h2>⚠ High-risk warning: ${hr.length} token${hr.length>1?'s':''}</h2><ul style="margin:0;padding-left:18px">${hr.map(x=>`<li><a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.displayName)}</a> <span class="muted mint">${x.mint}</span><br><span class="why2">${x.riskDetail.filter(r=>r.level!=='info').map(r=>esc(r.text)).join(' · ')||esc(x.riskFlags.join(' · '))}</span></li>`).join('')}</ul>`:'<h2>No high-risk tokens right now</h2>';
+ const wb=d.walletBook;$('wlh').textContent=`Wallet history: ${wb.successful} successful of ${wb.wallets} wallets seen (leaders by net SOL, finished positions only)`;
+ $('wl').innerHTML=wb.top.length?`<table><thead><tr><th>Wallet</th><th>Tokens</th><th>Win rate</th><th>Net SOL</th><th>Early entries</th><th>Status</th></tr></thead><tbody>${wb.top.map(w=>`<tr><td class="mint">${w.who.slice(0,6)}…${w.who.slice(-4)}</td><td>${w.tokens}</td><td>${Math.round(w.winRate*100)}%</td><td class="${w.netSol>=0?'g':'r'}">${w.netSol.toFixed(1)}</td><td>${w.early}</td><td>${w.qualified?'<span class="tag q">SUCCESSFUL</span>':'<span class="muted">building history</span>'}</td></tr>`).join('')}</tbody></table>`:'<span class="muted">No finished positions yet. A position is scored when its token is 30 min old; a wallet needs 2+ scored tokens to appear here and 5+ to count as successful.</span>';
  const L={volume:'volume',liquidity:'liquidity',trades:'trades',buyers:'buyers',buyRatio:'buy ratio',topHolder:'top holder',top10:'top 10 holders',age:'age'};
  $('why').innerHTML=Object.entries(d.failCounts).map(([k,n])=>`<span>${L[k]}: <b>${n}</b>/${d.tracked}</span>`).join('');
- let t=d.tokens.filter(x=>$('f').value==='q'?x.qualifies:$('f').value==='u'?x.unusual:$('f').value==='t'?d.topByScore.includes(x.mint):true);
+ let t=d.tokens.filter(x=>$('f').value==='q'?x.qualifies:$('f').value==='u'?x.unusual:$('f').value==='t'?d.topByScore.includes(x.mint):$('f').value==='h'?x.risk==='high':true);
  t.forEach(x=>x.riskRank={low:0,medium:1,high:2}[x.risk]);t.sort((a,b)=>((a[sort.k]??0)>(b[sort.k]??0)?1:-1)*sort.d);
  $('rows').innerHTML=t.slice(0,200).map(x=>`<tr class="row" data-m="${x.mint}"><td><span class="sc" title="Click the row for the score breakdown">${x.score}</span></td><td><a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.displayName)}</a> <span class="muted">${esc(x.displaySymbol)}</span>${x.qualifies?'<span class="tag q">PASS</span>':''}${x.unusual?'<span class="tag u">UNUSUAL</span>':''}</td>
  <td class="mint" title="${x.mint}">${x.mint.slice(0,6)}…${x.mint.slice(-4)} <a href="#" data-c="${x.mint}">copy</a></td><td>${age(x.ageSec)}</td>
