@@ -449,3 +449,31 @@ test('level alert text carries score, verdict, detection time, age and bundle wa
   assert.ok(txt.includes('LEVEL 1 - ULTRA EARLY') && txt.includes('/100') && txt.includes('SUSPICIOUS') && txt.includes('Detected: ') && txt.includes('UTC') && txt.includes('now 11s old'));
   assert.ok(txt.includes(K(150)) && txt.includes('nothing is bought automatically'));
 });
+
+// ---- live scanner rows
+test('scanner lists every token in its first 5 minutes by age band, sorted by opportunity, none capped', () => {
+  clock = 12e9; const t = new Tracker({ ...wcfg, maxTracked: 500, minTrades: 3, minUniqueBuyers: 3, minVolumeSol: 2 }, () => clock);
+  // 60 qualifying-looking tokens launched at the same moment
+  for (let i = 0; i < 60; i++) {
+    const m = 'S' + i; t.addToken({ mint: m, name: 'Tok' + i, symbol: 'T' + i, traderPublicKey: K(250), marketCapSol: 30, vSolInBondingCurve: 40 });
+    for (let j = 0; j < 3 + (i % 5); j++) buyAt(t, m, 100 + j, 1 + i / 50, 10, 40 + i, 1 + j);
+  }
+  let r = t.scanner(); assert.equal(r.length, 60); assert.ok(r.every((x) => x.band === 1));
+  assert.equal(r.filter((x) => x.qualifies).length, 60); // every qualifying token is present, not just ten
+  for (let i = 1; i < r.length; i++) assert.ok(r[i - 1].opportunity >= r[i].opportunity);
+  clock += 30000; r = t.scanner(); assert.ok(r.every((x) => x.band === 2));
+  clock += 40000; r = t.scanner(); assert.ok(r.every((x) => x.band === 3));
+  const x = r[0];
+  for (const k of ['name', 'mint', 'ageSec', 'marketCapSol', 'liquiditySol', 'volumeSol', 'uniqueBuyers', 'buys', 'sells', 'buyRatio', 'momentum', 'opportunity', 'warnings', 'detectedAt']) assert.notEqual(x[k], undefined, k);
+  for (const k of ['marketCapSol', 'liquiditySol', 'volumeSol', 'uniqueBuyers', 'opportunity']) assert.ok(Number.isFinite(x[k]), k + ' must be a number');
+  assert.ok(['rising', 'steady', 'fading', 'none'].includes(x.momentum.trend));
+  clock += 240000; assert.equal(t.scanner().length, 0); // older than 5 minutes leaves the bands (still in the main table)
+});
+test('buying momentum trend: rising when the last 30s out-buys the 30s before, fading when it drops off', () => {
+  clock = 13e9; const t = new Tracker({ ...wcfg }, () => clock);
+  t.addToken({ mint: 'MR', traderPublicKey: K(250), marketCapSol: 30 });
+  clock += 5000; buyAt(t, 'MR', 100, 1, 10, 33, 1); clock += 30000; // 35s old: the first buy now sits 30-60s back
+  buyAt(t, 'MR', 101, 2, 20, 36, 2); buyAt(t, 'MR', 102, 2, 20, 39, 3);
+  assert.equal(t.scanner()[0].momentum.trend, 'rising');
+  clock += 40000; assert.equal(t.scanner()[0].momentum.trend, 'fading');
+});

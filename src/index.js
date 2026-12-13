@@ -123,6 +123,7 @@ http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   const json = (o) => { res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(o)); };
   if (url === '/health') return json({ ok: true });
+  if (url === '/api/scanner') { const rows = tracker.scanner(); return json({ now: Date.now(), total: rows.length, qualifying: rows.filter((r) => r.qualifies).length, rows }); }
   if (url.startsWith('/api/wallet/')) {
     const hex = require('./b58').decodeToHex(decodeURIComponent(url.slice(12)));
     const w = hex && tracker.wallets.get(hex);

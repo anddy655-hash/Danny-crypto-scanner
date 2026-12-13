@@ -163,6 +163,31 @@ class Tracker {
     return o;
   }
 
+  // Compact rows for every token in the first 5 minutes, banded by current age (for the live scanner view).
+  scanner() {
+    const now = this.now(), rows = [];
+    for (const t of this.tokens.values()) {
+      const ageMs = now - t.createdAt;
+      if (ageMs >= 300000) continue;
+      const band = ageMs < 10000 ? 1 : ageMs < 60000 ? 2 : 3;
+      const s = this.stats(t), lv = this.levelsOf(t)[band];
+      const bs = (a, b) => t.trades.filter((x) => x.buy && x.who !== t.creator && x.ts > now - b && x.ts <= now - a).reduce((q, x) => q + x.sol, 0);
+      const recent = bs(0, 30000), prior = bs(30000, 60000);
+      const net30 = t.trades.filter((x) => x.who !== t.creator && x.ts > now - 30000).reduce((q, x) => q + (x.buy ? x.sol : -x.sol), 0);
+      const trend = recent < 0.05 && prior < 0.05 ? 'none' : recent > prior * 1.2 && recent >= 0.2 ? 'rising' : prior >= 0.2 && recent < prior * 0.5 ? 'fading' : 'steady';
+      rows.push({
+        mint: t.mint, name: t.name === '?' ? `Unnamed ${t.mint.slice(0, 4)}…` : t.name, symbol: t.symbol === '?' ? t.mint.slice(0, 4) : t.symbol,
+        ageSec: Math.floor(ageMs / 1000), detectedAt: t.detectedAt, band,
+        marketCapSol: t.marketCapSol, marketCapUsd: this.solUsd ? t.marketCapSol * this.solUsd : null, liquiditySol: t.liquiditySol, volumeSol: s.volumeSol, uniqueBuyers: s.uniqueBuyers,
+        buys: s.buys, sells: s.sells, buyRatio: s.buyRatio, momentum: { recentBuySol: recent, priorBuySol: prior, net30Sol: net30, trend },
+        opportunity: lv.opportunity, levelMomentum: lv.momentum, suspicion: lv.suspicion, verdict: lv.verdict, live: !lv.frozen,
+        qualifies: s.qualifies, failed: s.failed, risk: s.risk,
+        warnings: [...s.riskDetail.map((r) => ({ level: r.level, text: r.text })), ...lv.suspicionReasons.map((x) => ({ level: 'warn', text: x }))],
+      });
+    }
+    return rows.sort((a, b) => b.opportunity - a.opportunity || a.ageSec - b.ageSec);
+  }
+
   // Tokens whose liquidity drop should be confirmed against the chain.
   chainCheckList(maxAge = 30000) {
     return [...this.tokens.values()].filter((t) => t.curve && t.peakLiq >= 10 && t.liquiditySol < t.peakLiq * 0.25 && (!t.chain || Date.now() - t.chain.checkedAt > maxAge));
