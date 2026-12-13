@@ -13,5 +13,10 @@ module.exports = {
   spikeWindowMs: n('SPIKE_WINDOW_MIN', 5) * 60 * 1000,
   spikeMinBuySol: n('SPIKE_MIN_BUY_SOL', 3),
   spikeMinBuyRatio: n('SPIKE_MIN_BUY_RATIO', 0.75),
+  notifyLaunches: process.env.NOTIFY_LAUNCHES !== 'false',
+  launchMinDevBuySol: n('LAUNCH_MIN_DEV_BUY_SOL', 1),
+  launchMaxPerHour: n('LAUNCH_MAX_PER_HOUR', 20),
+  statsIntervalMin: n('STATS_INTERVAL_MIN', 60),
+  feedDownAlertMin: n('FEED_DOWN_ALERT_MIN', 5),
   whaleBuySol: n('WHALE_BUY_SOL', 2),
 };

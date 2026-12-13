@@ -26,8 +26,10 @@ function startFeed(cfg, tracker, hooks = {}) {
       status.lastMessageAt = Date.now();
       let e; try { e = JSON.parse(raw); } catch { return; }
       if (e.txType === 'create') {
+        const before = tracker.tokens.has(e.mint);
         if (tracker.addToken(e)) {
           subscribed.add(e.mint);
+          if (!before && hooks.onLaunch) hooks.onLaunch(tracker.tokens.get(e.mint), e);
           send({ method: 'subscribeTokenTrade', keys: [e.mint] });
         }
       } else if (e.txType === 'buy' || e.txType === 'sell') {

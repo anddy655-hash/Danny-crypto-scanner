@@ -44,3 +44,10 @@ test('alert text includes mint, symbol, escaped name', () => {
   const txt = formatAlert(t.view(tk), 'qualifying');
   assert.ok(txt.includes('MINT1') && txt.includes('&lt;b&gt;x'));
 });
+test('stats digest and launch text format', () => {
+  const { formatStats, formatLaunch } = require('../src/telegram');
+  const t = mk(); const tk = t.addToken({ mint: 'ZZ', name: 'Z', symbol: 'Z', marketCapSol: 30 });
+  t.addTrade({ mint: 'ZZ', txType: 'buy', solAmount: 1, traderPublicKey: 'a' });
+  assert.ok(formatStats(t.snapshot()).includes('Launches: 1'));
+  assert.ok(formatLaunch(t.view(tk), 2).includes('dev buy: 2.00'));
+});

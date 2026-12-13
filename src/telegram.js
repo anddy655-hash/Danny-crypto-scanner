@@ -15,16 +15,39 @@ function formatAlert(v, kind) {
   ].filter(Boolean).join('\n');
 }
 
+function formatLaunch(v, devBuy) {
+  return [
+    `🆕 <b>New launch</b>: ${esc(v.name)} (${esc(v.symbol)})`,
+    `Market cap: ${v.marketCapSol.toFixed(1)} SOL | dev buy: ${Number(devBuy || 0).toFixed(2)} SOL`,
+    `<code>${v.mint}</code>`,
+    `https://pump.fun/coin/${v.mint}`,
+  ].join('\n');
+}
+
+function formatStats(d) {
+  const h = d.hour;
+  const top = [...d.tokens].sort((a, b) => b.volumeSol - a.volumeSol).slice(0, 3)
+    .map((t, i) => `${i + 1}. ${esc(t.symbol)} ${t.volumeSol.toFixed(1)} SOL`).join('\n');
+  return [
+    '📊 <b>Last hour</b>',
+    `Launches: ${h.launches} | Trades: ${h.trades}`,
+    `Volume: ${h.volumeSol.toFixed(1)} SOL${d.solUsd ? ` ($${Math.round(h.volumeSol * d.solUsd).toLocaleString('en-US')})` : ''}`,
+    `Qualifying: ${h.qualifying} | Unusual buying: ${h.unusual}`,
+    top ? `Top by volume:\n${top}` : '',
+  ].filter(Boolean).join('\n');
+}
+
 function makeNotifier(cfg, fetchImpl = fetch) {
   const enabled = Boolean(cfg.telegramToken && cfg.telegramChat);
   const state = { enabled, sent: 0, lastError: null };
-  async function send(text) {
+  async function sendNow(text) {
     if (!enabled) { console.log('[telegram disabled] would send:\n' + text); return false; }
     try {
       const r = await fetchImpl(`https://api.telegram.org/bot${cfg.telegramToken}/sendMessage`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ chat_id: cfg.telegramChat, text, parse_mode: 'HTML', disable_web_page_preview: true }),
       });
+      if (r.status === 429) { const j = await r.json().catch(() => ({})); await new Promise((ok) => setTimeout(ok, ((j.parameters && j.parameters.retry_after) || 5) * 1000)); return sendNow(text); }
       if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 120).replace(cfg.telegramToken, '***')}`);
       state.sent++; state.lastError = null; return true;
     } catch (e) {
@@ -32,6 +55,9 @@ function makeNotifier(cfg, fetchImpl = fetch) {
       console.error('telegram error:', state.lastError); return false;
     }
   }
+  // Serialize sends, max ~1 msg/sec (Telegram limit), so bursts never get dropped.
+  let chain = Promise.resolve();
+  const send = (text) => (chain = chain.then(() => sendNow(text)).then(async (ok) => { await new Promise((r) => setTimeout(r, 1100)); return ok; }));
   return { send, state };
 }
-module.exports = { makeNotifier, formatAlert };
+module.exports = { makeNotifier, formatAlert, formatLaunch, formatStats };

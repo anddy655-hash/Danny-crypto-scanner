@@ -4,27 +4,67 @@ const path = require('path');
 const cfg = require('./config');
 const { Tracker } = require('./tracker');
 const { startFeed } = require('./feed');
-const { makeNotifier, formatAlert } = require('./telegram');
+const { makeNotifier, formatAlert, formatLaunch, formatStats } = require('./telegram');
 
 const tracker = new Tracker(cfg);
 const notifier = makeNotifier(cfg);
 const startedAt = Date.now();
 const recentAlerts = [];
 
+function record(kind, v) {
+  recentAlerts.unshift({ at: Date.now(), kind, name: v.name, symbol: v.symbol, mint: v.mint });
+  recentAlerts.length = Math.min(recentAlerts.length, 30);
+}
+
+// Each alert kind fires at most once per token (flags live on the token).
 async function check(t) {
   const s = tracker.stats(t);
-  const kinds = [];
-  if (s.qualifies && !t.alerted) { t.alerted = true; kinds.push('qualifying'); }
-  if (s.qualifies && s.unusual && !t.spikeAlerted) { t.spikeAlerted = true; t.alerted = true; kinds.length = 0; kinds.push('unusual'); }
-  for (const k of kinds) {
+  const out = [];
+  if (s.unusual && !t.spikeAlerted && s.trades >= 3) { t.spikeAlerted = true; out.push('unusual'); }
+  if (s.qualifies && !t.alerted) { t.alerted = true; out.push('qualifying'); }
+  for (const k of out) {
     const v = tracker.view(t);
-    recentAlerts.unshift({ at: Date.now(), kind: k, name: v.name, symbol: v.symbol, mint: v.mint });
-    recentAlerts.length = Math.min(recentAlerts.length, 30);
+    record(k, v);
     await notifier.send(formatAlert(v, k));
   }
 }
 
-const feed = startFeed(cfg, tracker, { onTrade: (t) => check(t).catch(console.error) });
+const launchSent = [];
+function onLaunch(t, e) {
+  if (!cfg.notifyLaunches || t.launchAlerted) return;
+  const dev = Number(e.solAmount) || 0;
+  if (dev < cfg.launchMinDevBuySol) return;
+  const cutoff = Date.now() - 3600e3;
+  while (launchSent.length && launchSent[0] < cutoff) launchSent.shift();
+  if (launchSent.length >= cfg.launchMaxPerHour) return;
+  t.launchAlerted = true; launchSent.push(Date.now());
+  const v = tracker.view(t);
+  record('launch', v);
+  notifier.send(formatLaunch(v, dev));
+}
+
+const feed = startFeed(cfg, tracker, { onTrade: (t) => check(t).catch(console.error), onLaunch });
+
+if (cfg.statsIntervalMin > 0) {
+  setInterval(() => notifier.send(formatStats(tracker.snapshot())), cfg.statsIntervalMin * 60000).unref();
+}
+
+// Tell the user once if the feed stays down, and once when it recovers.
+let downAlerted = false, downSince = null;
+setInterval(() => {
+  if (feed.connected) {
+    if (downAlerted) notifier.send('✅ Scanner feed reconnected.');
+    downAlerted = false; downSince = null; return;
+  }
+  downSince = downSince || Date.now();
+  if (!downAlerted && Date.now() - downSince > cfg.feedDownAlertMin * 60000) {
+    downAlerted = true; notifier.send('⚠️ Scanner lost the Pump.fun feed and is retrying.');
+  }
+}, 15000).unref();
+
+process.on('uncaughtException', (e) => console.error('uncaught:', e));
+process.on('unhandledRejection', (e) => console.error('unhandled:', e));
+notifier.send('✅ Danny Crypto Scanner started.');
 
 async function refreshSolPrice() {
   try {
