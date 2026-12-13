@@ -25,6 +25,10 @@ th{color:#9aa7b4;font-weight:500;cursor:pointer}tr:hover td{background:#131922}
 .det td{background:#0f141b;white-space:normal;padding:10px 16px}.det table{min-width:0;width:auto}.det td,.det th{border:0;padding:2px 14px 2px 0;background:none}
 .bar2{display:inline-block;height:6px;background:#3b82f6;border-radius:3px;vertical-align:middle}
 tr.row{cursor:pointer}.wl{padding:0 20px 12px}.wl h2{font-size:14px;margin:6px 0;color:#9aa7b4;font-weight:500}.wl table{min-width:0}
+.lv{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 20px 14px}@media(max-width:1100px){.lv{grid-template-columns:1fr}}
+.lv>div{background:#161b22;border:1px solid #222b36;border-radius:8px;padding:10px 12px;min-width:0}.lv h2{margin:0 0 2px;font-size:14px}.lv .sub{color:#7d8b99;font-size:11px;margin-bottom:6px}
+.lv ul{list-style:none;margin:0;padding:0}.lv li{padding:5px 0;border-top:1px solid #222b36;font-size:12px}.lv .sec{color:#7d8b99;font-size:11px;margin-top:8px;text-transform:uppercase}
+.v{display:inline-block;padding:0 6px;border-radius:8px;font-size:10px;margin-left:4px}.v.genuine{background:#0f3d24;color:#4ade80}.v.mixed{background:#40330f;color:#fbbf24}.v.suspicious{background:#4a1519;color:#f87171}
 .warn{margin:0 20px 12px;border:1px solid #6b2229;background:#2a1215;border-radius:8px;padding:10px 14px}.warn h2{margin:0 0 6px;font-size:14px;color:#f87171}.warn li{padding:3px 0}.warn .why2{color:#fca5a5}
 .warn.none{border-color:#222b36;background:#161b22}.warn.none h2{color:#9aa7b4}
 .g{color:#4ade80}.r{color:#f87171}.muted{color:#9aa7b4}
@@ -33,6 +37,7 @@ tr.row{cursor:pointer}.wl{padding:0 20px 12px}.wl h2{font-size:14px;margin:6px 0
 <div><span id="feed" class="pill">feed…</span> <span id="tg" class="pill">telegram…</span> <span id="sol" class="pill"></span></div></header>
 <div class="cards" id="cards"></div>
 <div class="warn" id="warn"></div>
+<div class="lv" id="lv"></div>
 <div class="top"><h2>Top 10 by activity score</h2><ol id="top"></ol></div>
 <div class="why"><h2>Tokens currently failing each filter</h2><div id="why"></div></div>
 <div class="wl"><h2 id="wlh">Successful wallets</h2><div id="wl"></div></div>
@@ -63,6 +68,10 @@ function render(){
  const f=d.filters;$('flt').textContent=`Preset ${d.preset}: volume ≥ ${f.minVolumeSol} SOL, liquidity ≥ ${f.minLiquiditySol} SOL, trades ≥ ${f.minTrades}, buyers ≥ ${f.minUniqueBuyers}, buy ratio ≥ ${Math.round(f.minBuyRatio*100)}%, top holder ≤ ${f.maxTopHolderPct}%, top 10 ≤ ${f.maxTop10HolderPct}%, smart wallets watched: ${f.smartWallets}, age ≤ ${f.maxAgeMin}m`;
  const by=Object.fromEntries(d.tokens.map(x=>[x.mint,x]));
  $('top').innerHTML=d.topByScore.map(m=>by[m]).map(x=>`<li><span class="sc" title="${esc(x.scoreParts.map(p=>p.label+' '+p.points+(p.max?'/'+p.max:'')).join(' | '))}">${x.score}</span> <a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.displayName)}</a> <span class="muted">${esc(x.displaySymbol)} · why: ${x.scoreParts.filter(p=>p.points>0).sort((a,b)=>b.points-a.points).slice(0,3).map(p=>p.label.toLowerCase()+' +'+Math.round(p.points)).join(', ')} · age ${age(x.ageSec)} · mcap ${x.marketCapSol.toFixed(0)} SOL · ${x.volumeSol.toFixed(1)} SOL vol · ${x.trades} trades · ${x.uniqueBuyers} buyers</span> <span class="risk ${x.risk}">${x.risk}</span>${x.smartBuyers.length?'<span class="tag s">SMART</span>':''}${x.unusual?'<span class="tag u">UNUSUAL</span>':''}</li>`).join('')||'<li class="muted">No trades seen yet…</li>';
+const LV={1:['Level 1 · Ultra early','first 10 seconds'],2:['Level 2 · Early momentum','first minute'],3:['Level 3 · Confirmed momentum','first 5 minutes']};
+ const clock=ms=>new Date(ms).toLocaleTimeString([], {hour12:false});
+ const lrow=x=>`<li><span class="sc" title="${esc(x.parts.map(p=>p.label+' '+p.points+(p.max?'/'+p.max:'')+' - '+p.detail).join('\n'))}">${x.opportunity}</span> <a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.displayName)}</a> <span class="v ${x.verdict}">${x.verdict}</span>${x.frozen?'':' <span class="tag u">LIVE</span>'}<div class="muted">detected ${clock(x.detectedAt)} · age ${age(x.ageSec)} · ${x.metrics.buyers} buyers · ${x.metrics.buySol.toFixed(1)} SOL bought · ${Math.round(x.metrics.buyRatio*100)}% buys · liq ${x.metrics.liquiditySol.toFixed(1)} · mcap ${x.metrics.marketCapSol.toFixed(0)} SOL · momentum ${x.momentum}, suspicion ${x.suspicion}</div>${x.suspicionReasons.length?`<div class="why2">${x.suspicionReasons.map(esc).join(' · ')}</div>`:''}</li>`;
+ $('lv').innerHTML=[1,2,3].map(L=>{const a=d.levels[L]||[],g=a.filter(x=>x.verdict!=='suspicious').slice(0,8),b=a.filter(x=>x.verdict==='suspicious').slice(0,5);return `<div><h2>${LV[L][0]}</h2><div class="sub">${LV[L][1]} · opportunity score 0-100 · ${a.length} tokens</div><div class="sec">Genuine / mixed momentum</div><ul>${g.map(lrow).join('')||'<li class="muted">none yet</li>'}</ul><div class="sec" style="color:#f87171">Suspicious activity</div><ul>${b.map(lrow).join('')||'<li class="muted">none</li>'}</ul></div>`}).join('');
  const hr=d.highRisk.map(m=>by[m]);$('warn').className='warn'+(hr.length?'':' none');
  $('warn').innerHTML=hr.length?`<h2>⚠ High-risk warning: ${hr.length} token${hr.length>1?'s':''}</h2><ul style="margin:0;padding-left:18px">${hr.map(x=>`<li><a href="https://pump.fun/coin/${x.mint}" target="_blank" rel="noopener">${esc(x.displayName)}</a> <span class="muted mint">${x.mint}</span><br><span class="why2">${x.riskDetail.filter(r=>r.level!=='info').map(r=>esc(r.text)).join(' · ')||esc(x.riskFlags.join(' · '))}</span></li>`).join('')}</ul>`:'<h2>No high-risk tokens right now</h2>';
  const wb=d.walletBook;$('wlh').textContent=`Wallet history: ${wb.successful} proven of ${wb.wallets} wallets seen (leaders by net SOL; finished positions only; every figure links to its transactions)`;

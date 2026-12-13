@@ -6,7 +6,7 @@ const { Tracker } = require('./tracker');
 const { startFeed } = require('./feed');
 const { startMetadataResolver } = require('./metadata');
 const { startTradeFeed } = require('./onchain');
-const { makeNotifier, formatAlert, formatLaunch, formatStats } = require('./telegram');
+const { makeNotifier, formatAlert, formatLevelAlert, formatLaunch, formatStats } = require('./telegram');
 
 const tracker = new Tracker(cfg);
 const notifier = makeNotifier(cfg);
@@ -34,6 +34,25 @@ function record(kind, v) {
 }
 
 // Each alert kind fires at most once per token (flags live on the token).
+let levelSent = [];
+async function checkLevels(t) {
+  if (!cfg.levelAlerts) return;
+  for (const L of [1, 2, 3]) {
+    const st = t.stages[L];
+    if (!st || t.stageAlerted[L]) continue;
+    t.stageAlerted[L] = true;
+    // Only genuine or mixed momentum alerts; suspicious tokens stay on the dashboard.
+    if (st.verdict === 'suspicious' || st.opportunity < cfg['level' + L + 'MinScore']) continue;
+    levelSent = levelSent.filter((x) => x > Date.now() - 3600e3);
+    if (levelSent.length >= cfg.levelMaxAlertsPerHour) continue;
+    levelSent.push(Date.now());
+    const v = tracker.view(t);
+    record('L' + L, v);
+    await notifier.send(formatLevelAlert(v, st));
+  }
+}
+setInterval(() => { for (const t of tracker.advance()) checkLevels(t).catch(console.error); }, 1000).unref();
+
 async function check(t) {
   const s = tracker.stats(t);
   const out = [];

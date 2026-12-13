@@ -40,7 +40,7 @@ function startTradeFeed(cfg, onTrade) {
       if (!v || v.err) return;
       for (const l of v.logs) {
         if (!l.startsWith('Program data: ')) continue;
-        try { const t = parseTrade(l.slice(14)); if (t) { t.signature = m.params.result.value.signature; onTrade(t); } } catch {}
+        try { const t = parseTrade(l.slice(14)); if (t) { t.signature = m.params.result.value.signature; t.slot = m.params.result.context && m.params.result.context.slot; onTrade(t); } } catch {}
       }
     });
     const down = () => {

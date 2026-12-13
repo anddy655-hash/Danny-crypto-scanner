@@ -371,3 +371,81 @@ test('on-chain curve decoder reads realSol and the completed flag', async () => 
   const none = async () => ({ ok: true, json: async () => ({ result: { value: { owner: '11111111111111111111111111111111', data: ['', 'base64'] } } }) });
   assert.equal((await curveState('x', 'c', none)).owned, false);
 });
+
+// ---- early-detection levels
+const { formatLevelAlert } = require('../src/telegram');
+const buyAt = (t, mint, who, sol, tokM, mcap, slot, sig) => t.addTrade({ mint, txType: 'buy', solAmount: sol, tokenAmount: tokM * 1e6, traderPublicKey: K(who), signature: sig || mint + who + clock, marketCapSol: mcap, realSolReserves: Math.max(0, mcap - 30), slot });
+function organicLaunch(t, mint) {
+  const tk = t.addToken({ mint, name: mint, symbol: mint, traderPublicKey: K(250), marketCapSol: 30, signature: 'create' + mint });
+  // 9 different wallets, different amounts and different slots, spread over the first 9 seconds
+  for (let i = 0; i < 9; i++) { clock += 1000; buyAt(t, mint, 100 + i, 0.4 + i * 0.13, 10 + i, 31 + i * 1.5, 1000 + i); }
+  return tk;
+}
+test('level 1 scores a launch with many independent early buyers, and marks it genuine', () => {
+  clock = 5e9; const t = new Tracker({ ...wcfg }, () => clock);
+  const tk = organicLaunch(t, 'ORG');
+  clock += 2000; assert.equal(t.advance().length, 1);
+  const st = tk.stages[1];
+  assert.equal(st.frozen, true); assert.equal(st.verdict, 'genuine'); assert.equal(st.bundle.count, 0);
+  assert.ok(st.opportunity >= 50 && st.opportunity <= 100, 'opportunity ' + st.opportunity);
+  assert.equal(st.metrics.buyers, 9);
+  assert.equal(t.advance().length, 0); // frozen once, never recomputed
+  const v = t.view(tk); assert.equal(v.detectedAt, tk.detectedAt); assert.equal(v.createSig, 'createORG');
+});
+test('bundled same-block buys with identical amounts are flagged suspicious and score lower', () => {
+  clock = 6e9; const t = new Tracker({ ...wcfg }, () => clock);
+  const tk = t.addToken({ mint: 'BUN', traderPublicKey: K(250), marketCapSol: 30 });
+  clock += 300;
+  for (let i = 0; i < 6; i++) buyAt(t, 'BUN', 120 + i, 1.0, 30, 36, 7777); // six wallets, one block, same amount
+  clock += 11000; t.advance();
+  const st = tk.stages[1];
+  assert.equal(st.bundle.count, 6); assert.ok(st.bundle.share > 0.99);
+  assert.ok(st.suspicionReasons.some((r) => r.includes('bundled purchase')));
+  assert.equal(st.verdict, 'suspicious');
+  assert.ok(st.opportunity < st.momentum);
+  const org = new Tracker({ ...wcfg }, () => clock); const ok = organicLaunch(org, 'ORG2'); clock += 2000; org.advance();
+  assert.ok(ok.stages[1].opportunity > st.opportunity);
+});
+test('suspicion also catches a creator holding a huge bag and a wallet supplying most of the volume', () => {
+  clock = 7e9; const t = new Tracker({ ...wcfg }, () => clock);
+  const tk = t.addToken({ mint: 'DEV', traderPublicKey: K(250), marketCapSol: 30, solAmount: 20, initialBuy: 400e6, signature: 'dc' });
+  clock += 1000; buyAt(t, 'DEV', 130, 6, 50, 40, 1); clock += 1000; buyAt(t, 'DEV', 131, 0.5, 5, 41, 2);
+  clock += 10000; t.advance();
+  const st = tk.stages[1];
+  assert.ok(st.suspicionReasons.some((r) => r.includes('creator holds 40%')));
+  assert.ok(st.suspicionReasons.some((r) => r.includes('one wallet supplied')));
+});
+test('level 2 rewards rising buying; level 3 rewards sustained buying and liquidity growth; all scores stay within 0-100', () => {
+  clock = 8e9; const t = new Tracker({ ...wcfg }, () => clock);
+  const tk = t.addToken({ mint: 'MOM', traderPublicKey: K(250), marketCapSol: 30 });
+  let w = 0, mc = 30;
+  for (let sec = 1; sec <= 300; sec += 3) { clock += 3000; mc += 0.6; buyAt(t, 'MOM', 100 + (w++ % 60), 0.3 + sec / 600, 5, mc, 100 + sec); t.advance(); }
+  const [a, b, c] = [tk.stages[1], tk.stages[2], tk.stages[3]];
+  assert.ok(a && b && c);
+  for (const x of [a, b, c]) { assert.ok(x.opportunity >= 0 && x.opportunity <= 100); assert.equal(x.parts.reduce((s, p) => s + p.max, 0), 100); }
+  assert.ok(b.parts.find((p) => p.label === 'Rising buying').points > 10);
+  assert.ok(c.parts.find((p) => p.label === 'Sustained buying').points >= 20);
+  assert.ok(c.parts.find((p) => p.label === 'Market cap growth').points > 0);
+  assert.equal(c.verdict, 'genuine');
+  assert.ok(c.opportunity > 55);
+});
+test('level analysis ignores trades after the window, and views list the live band', () => {
+  clock = 9e9; const t = new Tracker({ ...wcfg }, () => clock);
+  const tk = t.addToken({ mint: 'WIN', traderPublicKey: K(250), marketCapSol: 30 });
+  clock += 2000; buyAt(t, 'WIN', 140, 1, 10, 33, 1);
+  assert.equal(Object.keys(t.levelsOf(tk)).join(), '1'); assert.equal(t.levelsOf(tk)[1].frozen, false);
+  clock += 20000; for (let i = 0; i < 5; i++) buyAt(t, 'WIN', 141 + i, 1, 10, 40, 50 + i);
+  t.advance();
+  assert.equal(tk.stages[1].metrics.buyers, 1); // later buyers are outside the 10s window
+  assert.equal(Object.keys(t.levelsOf(tk)).join(), '1,2');
+  const snap = t.snapshot(); assert.ok(snap.levels[1].some((x) => x.mint === 'WIN') && snap.levels[2].some((x) => x.mint === 'WIN'));
+});
+test('level alert text carries score, verdict, detection time, age and bundle wallets', () => {
+  clock = 10e9; const t = new Tracker({ ...wcfg }, () => clock);
+  const tk = t.addToken({ mint: 'ALR', name: 'Alert', symbol: 'ALR', traderPublicKey: K(250), marketCapSol: 30 });
+  clock += 300; for (let i = 0; i < 4; i++) buyAt(t, 'ALR', 150 + i, 1, 20, 35, 9);
+  clock += 11000; t.advance();
+  const txt = formatLevelAlert(t.view(tk), tk.stages[1]);
+  assert.ok(txt.includes('LEVEL 1 - ULTRA EARLY') && txt.includes('/100') && txt.includes('SUSPICIOUS') && txt.includes('Detected: ') && txt.includes('UTC') && txt.includes('now 11s old'));
+  assert.ok(txt.includes(K(150)) && txt.includes('nothing is bought automatically'));
+});

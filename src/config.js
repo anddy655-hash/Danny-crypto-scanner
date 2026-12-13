@@ -26,6 +26,11 @@ module.exports = {
   walletMinProfitExits: n('WALLET_MIN_PROFIT_EXITS', 3), // successful needs this many positions closed (>=50% sold) at a profit
   walletMinEarlyRate: n('WALLET_MIN_EARLY_RATE', 0.6), // "early entrant" label: share of scored tokens entered within WALLET_EARLY_SEC
   smartClusterMin: n('SMART_CLUSTER_MIN', 2), // distinct history-proven wallets buying one token
+  levelAlerts: (process.env.LEVEL_ALERTS || 'true') !== 'false',
+  level1MinScore: n('LEVEL1_MIN_SCORE', 50),
+  level2MinScore: n('LEVEL2_MIN_SCORE', 55),
+  level3MinScore: n('LEVEL3_MIN_SCORE', 60),
+  levelMaxAlertsPerHour: n('LEVEL_MAX_ALERTS_PER_HOUR', 30),
   walletMinPositionSol: n('WALLET_MIN_POSITION_SOL', 0.3), // ignore dust positions
   walletWinReturn: n('WALLET_WIN_RETURN', 0.25), // a win = at least +25% on the SOL put in
   walletEarlySec: n('WALLET_EARLY_SEC', 60),

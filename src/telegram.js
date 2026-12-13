@@ -19,6 +19,26 @@ function formatAlert(v, kind) {
   ].filter(Boolean).join('\n');
 }
 
+const LEVEL_HEAD = { 1: '⚡ <b>LEVEL 1 - ULTRA EARLY</b>', 2: '🚀 <b>LEVEL 2 - EARLY MOMENTUM</b>', 3: '✅ <b>LEVEL 3 - CONFIRMED MOMENTUM</b>' };
+function formatLevelAlert(v, st) {
+  const hhmmss = (ms) => new Date(ms).toISOString().slice(11, 19) + ' UTC';
+  const top = st.parts.filter((p) => p.points > 0).sort((a, b) => b.points - a.points).slice(0, 3).map((p) => `${p.label.toLowerCase()} +${Math.round(p.points)}`).join(', ');
+  const m = st.metrics;
+  return [
+    `${LEVEL_HEAD[st.level]}: ${esc(v.displayName || v.name)} (${esc(v.displaySymbol || v.symbol)})`,
+    `Opportunity ${st.opportunity}/100 | ${st.verdict.toUpperCase()} (suspicion ${st.suspicion}/100)`,
+    `Detected: ${hhmmss(v.detectedAt)} | evaluated at age ${st.windowSec}s | now ${v.ageSec}s old`,
+    `First ${st.windowSec}s: ${m.buyers} buyers, ${m.buySol.toFixed(2)} SOL bought, ${Math.round(m.buyRatio * 100)}% buys, ${m.trades} trades`,
+    `Liquidity ${m.liquiditySol.toFixed(1)} SOL | market cap ${m.marketCapSol.toFixed(0)} SOL`,
+    `Why: ${top}`,
+    st.suspicionReasons.length ? `Caution: ${esc(st.suspicionReasons.join('; '))}` : '',
+    st.bundle.count >= 3 ? `Bundle wallets: ${st.bundle.wallets.map((w) => '<code>' + w + '</code>').join(' ')}` : '',
+    `<code>${v.mint}</code>`,
+    `https://pump.fun/coin/${v.mint}`,
+    'Alert only - nothing is bought automatically.',
+  ].filter(Boolean).join('\n');
+}
+
 function formatLaunch(v, devBuy) {
   return [
     `🆕 <b>New launch</b>: ${esc(v.displayName || v.name)} (${esc(v.displaySymbol || v.symbol)})`,
@@ -64,4 +84,4 @@ function makeNotifier(cfg, fetchImpl = fetch) {
   const send = (text) => (chain = chain.then(() => sendNow(text)).then(async (ok) => { await new Promise((r) => setTimeout(r, 1100)); return ok; }));
   return { send, state };
 }
-module.exports = { makeNotifier, formatAlert, formatLaunch, formatStats };
+module.exports = { makeNotifier, formatAlert, formatLevelAlert, formatLaunch, formatStats };

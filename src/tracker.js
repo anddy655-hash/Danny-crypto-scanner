@@ -1,6 +1,7 @@
 // Pure state + analytics. No network, so it is unit-testable.
 const { decodeToHex, encode } = require('./b58');
 const { WalletBook } = require('./wallets');
+const { analyze, LEVELS } = require('./levels');
 const BASE_VIRTUAL_SOL = 30; // pump.fun bonding curve starts with 30 virtual SOL
 const SUPPLY = 1e9; // every pump.fun token has 1B supply
 const toBase58 = (hex) => (/^[0-9a-f]{64}$/.test(hex) ? encode(Buffer.from(hex, 'hex')) : hex);
@@ -52,7 +53,7 @@ class Tracker {
     const now = this.now();
     t = {
       mint: e.mint, name: (e.name || '').trim() || '?', symbol: (e.symbol || '').trim() || '?',
-      createdAt: now, lastTradeAt: now,
+      createdAt: now, detectedAt: now, createSig: e.signature || null, lastTradeAt: now, series: [], stages: {}, stageAlerted: {},
       creator: toHex(e.traderPublicKey), curve: e.bondingCurveKey || '', uri: e.uri || '', pool: e.pool || 'pump',
       vTok: Number(e.vTokensInBondingCurve) || 1073e6, mayhem: !!e.is_mayhem_mode, metaTries: 0, peakLiq: 0, finalized: false, pos: new Map(),
       marketCapSol: Number(e.marketCapSol) || 0,
@@ -77,7 +78,7 @@ class Tracker {
     const key = e.signature ? `${e.signature}:${who}:${buy}` : null;
     if (key) { if (t.seen.has(key)) return false; t.seen.add(key); }
     const tok = Number(e.tokenAmount) || 0;
-    t.trades.push({ ts, sol: Number(e.solAmount) || 0, tok, buy, who });
+    t.trades.push({ ts, sol: Number(e.solAmount) || 0, tok, buy, who, slot: e.slot || 0 });
     if (who && tok) t.balances.set(who, (t.balances.get(who) || 0) + (buy ? tok : -tok));
     if (who) {
       let p = t.pos.get(who);
@@ -91,6 +92,9 @@ class Tracker {
     if (e.realSolReserves !== undefined) t.liquiditySol = Math.max(0, Number(e.realSolReserves));
     else if (e.vSolInBondingCurve !== undefined) t.liquiditySol = Math.max(0, Number(e.vSolInBondingCurve) - BASE_VIRTUAL_SOL);
     if (t.liquiditySol > t.peakLiq) t.peakLiq = t.liquiditySol;
+    const a = (ts - t.createdAt) / 1000, ls = t.series[t.series.length - 1];
+    if (!ls || a - ls.a >= 1) { t.series.push({ a, liq: t.liquiditySol, mcap: t.marketCapSol }); if (t.series.length > 400) t.series.shift(); }
+    else { ls.liq = t.liquiditySol; ls.mcap = t.marketCapSol; }
     return true;
   }
 
@@ -136,6 +140,27 @@ class Tracker {
       });
     }
     t.pos = new Map();
+  }
+
+  // Freeze each level's analysis once the token is old enough. Returns tokens that just got a new level.
+  advance() {
+    const now = this.now(), out = [];
+    for (const t of this.tokens.values()) {
+      let hit = false;
+      for (const L of [1, 2, 3]) {
+        if (!t.stages[L] && now - t.createdAt >= LEVELS[L].windowSec * 1000) { t.stages[L] = analyze(t, L, now, toBase58); hit = true; }
+      }
+      if (hit) out.push(t);
+    }
+    return out;
+  }
+  levelsOf(t) {
+    const now = this.now(), age = now - t.createdAt, o = {};
+    for (const L of [1, 2, 3]) {
+      if (t.stages[L]) o[L] = t.stages[L];
+      else if (age < LEVELS[L].windowSec * 1000 && (L === 1 || age >= LEVELS[L - 1].windowSec * 1000)) o[L] = analyze(t, L, now, toBase58);
+    }
+    return o;
   }
 
   // Tokens whose liquidity drop should be confirmed against the chain.
@@ -271,7 +296,7 @@ class Tracker {
     const u = this.solUsd;
     return {
       mint: t.mint, name: t.name, symbol: t.symbol,
-      displayName: t.name === '?' ? `Unnamed ${t.mint.slice(0, 4)}…` : t.name, displaySymbol: t.symbol === '?' ? t.mint.slice(0, 4) : t.symbol, creator: toBase58(t.creator), curve: t.curve, chain: t.chain || null, peakLiquiditySol: t.peakLiq, lastTradeAgoSec: Math.floor((this.now() - t.lastTradeAt) / 1000), topHolderAddr: s.topHolderAddr, uri: t.uri, nameResolved: t.name !== '?' && t.symbol !== '?', mayhem: t.mayhem,
+      displayName: t.name === '?' ? `Unnamed ${t.mint.slice(0, 4)}…` : t.name, displaySymbol: t.symbol === '?' ? t.mint.slice(0, 4) : t.symbol, creator: toBase58(t.creator), curve: t.curve, chain: t.chain || null, detectedAt: t.detectedAt, createSig: t.createSig, levels: this.levelsOf(t), peakLiquiditySol: t.peakLiq, lastTradeAgoSec: Math.floor((this.now() - t.lastTradeAt) / 1000), topHolderAddr: s.topHolderAddr, uri: t.uri, nameResolved: t.name !== '?' && t.symbol !== '?', mayhem: t.mayhem,
       ageSec: Math.floor((this.now() - t.createdAt) / 1000),
       marketCapSol: t.marketCapSol, marketCapUsd: u ? t.marketCapSol * u : null,
       liquiditySol: t.liquiditySol, volumeUsd: u ? s.volumeSol * u : null,
@@ -296,6 +321,9 @@ class Tracker {
         smartMoney: list.filter((x) => x.smartBuyers.length).length,
         highRisk: list.filter((x) => x.risk === 'high').length,
       },
+      levels: Object.fromEntries([1, 2, 3].map((L) => [L, list.filter((x) => x.levels[L] && (x.levels[L].metrics.buyers > 0 || !x.levels[L].frozen))
+        .map((x) => ({ mint: x.mint, displayName: x.displayName, displaySymbol: x.displaySymbol, ageSec: x.ageSec, detectedAt: x.detectedAt, ...x.levels[L] }))
+        .sort((a, b) => b.opportunity - a.opportunity).slice(0, 40)])),
       tokens: list,
     };
   }
