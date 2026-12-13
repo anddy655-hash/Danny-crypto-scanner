@@ -52,5 +52,18 @@ const bal = async (owner, mint) => {
     }
     console.log(`${t.displayName} [${t.risk}] ${m}\n  reasons: ${t.riskFlags.join(' | ') || 'none'}\n  ${out.join('\n  ')}\n`);
   }
+  // Liquidity-drop warnings: re-read each flagged curve from the chain and compare with what the scanner concluded.
+  const drops = d.tokens.filter((t) => t.riskFlags.some((f) => f.includes('fell from')));
+  console.log(`liquidity-drop warnings: ${drops.length}`);
+  for (const t of drops) {
+    const c = t.curve ? await rpc('getAccountInfo', [t.curve, { encoding: 'base64' }]) : null;
+    const buf = c && c.value && c.value.owner === PUMP ? Buffer.from(c.value.data[0], 'base64') : null;
+    const sol = buf ? Number(buf.readBigUInt64LE(32)) / 1e9 : null, complete = buf ? buf[48] === 1 : null;
+    const real = sol !== null && !complete && sol < t.peakLiquiditySol * 0.25;
+    const said = t.riskDetail.find((r) => r.text.includes('fell from'));
+    const agree = (said.level === 'severe') === real || (complete && said.level === 'info');
+    console.log(`  ${t.displayName} ${t.mint}\n    peak ${t.peakLiquiditySol.toFixed(1)} SOL -> scanner ${t.liquiditySol.toFixed(2)} SOL; chain curve ${sol === null ? 'n/a' : sol.toFixed(2) + ' SOL'}, completed=${complete}\n    scanner verdict [${said.level}]: ${said.text}\n    verdict agrees with chain: ${agree}`);
+    if (!agree) fails++;
+  }
   console.log(fails ? `RESULT: ${fails} token(s) failed verification` : 'RESULT: all checks passed');
 })();

@@ -12,6 +12,16 @@ const tracker = new Tracker(cfg);
 const notifier = makeNotifier(cfg);
 const walletFile = require('path').join(cfg.dataDir, 'wallets.json');
 console.log(`wallet history loaded: ${tracker.wallets.load(walletFile)} wallets from ${walletFile}`);
+const { curveState } = require('./chain');
+let chainBusy = false;
+setInterval(async () => {
+  if (chainBusy) return; chainBusy = true;
+  try {
+    for (const t of tracker.chainCheckList().slice(0, 5)) {
+      try { t.chain = await curveState(cfg.solanaHttpUrl, t.curve); await check(t); } catch (e) { console.error('chain check failed:', e.message); }
+    }
+  } finally { chainBusy = false; }
+}, 10000).unref();
 const saveWallets = () => { try { tracker.wallets.save(walletFile); } catch (e) { console.error('wallet save failed:', e.message); } };
 setInterval(saveWallets, 60000).unref();
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { saveWallets(); process.exit(0); });
@@ -28,6 +38,7 @@ async function check(t) {
   const s = tracker.stats(t);
   const out = [];
   if (s.unusual && !t.spikeAlerted && s.trades >= 3) { t.spikeAlerted = true; out.push('unusual'); }
+  if (s.smartCluster && !t.clusterAlerted) { t.clusterAlerted = true; out.push('cluster'); }
   if (s.smartBuyers.length && !t.smartAlerted) { t.smartAlerted = true; out.push('smart'); }
   if (s.risk === 'high' && s.trades >= 15 && !t.riskAlerted) { t.riskAlerted = true; out.push('risk'); }
   if (s.qualifies && !t.alerted) { t.alerted = true; out.push('qualifying'); }
@@ -97,7 +108,7 @@ http.createServer((req, res) => {
     const hex = require('./b58').decodeToHex(decodeURIComponent(url.slice(12)));
     const w = hex && tracker.wallets.get(hex);
     if (!w) { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{"error":"no history for this wallet"}'); }
-    return json({ ...w, winRate: w.wins / w.tokens, successful: tracker.wallets.isSuccessful(w) });
+    return json({ ...w, winRate: w.wins / w.tokens, successful: tracker.wallets.isSuccessful(w), earlyEntrant: tracker.wallets.isEarlyEntrant(w), missing: tracker.wallets.missing(w) });
   }
   if (url === '/api/tokens') {
     return json({

@@ -2,7 +2,7 @@ const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt
 
 function formatAlert(v, kind) {
   const usd = v.marketCapUsd ? ` ($${Math.round(v.marketCapUsd).toLocaleString('en-US')})` : '';
-  const head = kind === 'risk' ? '⚠️ <b>HIGH-RISK WARNING</b>' : kind === 'unusual' ? '🔥 <b>Unusual buying</b>' : kind === 'smart' ? '🧠 <b>Smart-money wallet bought</b>' : '🚀 <b>Qualifying coin</b>';
+  const head = kind === 'risk' ? '⚠️ <b>HIGH-RISK WARNING</b>' : kind === 'unusual' ? '🔥 <b>Unusual buying</b>' : kind === 'cluster' ? '🧠🧠 <b>Multiple proven wallets bought</b>' : kind === 'smart' ? '🧠 <b>Smart-money wallet bought</b>' : '🚀 <b>Qualifying coin</b>';
   return [
     `${head}: ${esc(v.displayName || v.name)} (${esc(v.displaySymbol || v.symbol)})`,
     `Age: ${Math.floor(v.ageSec / 60)}m`,
@@ -12,7 +12,7 @@ function formatAlert(v, kind) {
     v.risk === 'high' && kind !== 'risk' ? '⚠️ HIGH RISK, see reasons below' : '',
     `Score: ${v.score}/100 | Risk: ${v.risk}${v.riskFlags.length ? ' (' + esc(v.riskFlags.join('; ')) + ')' : ''}`,
     `Holders: top ${v.topHolderPct.toFixed(0)}%, top 10 ${v.top10Pct.toFixed(0)}% | independent buyers (5m): ${v.independentBuyers}`,
-    v.smartBuyers.length ? `Smart wallets: ${esc(v.smartBuyers.join(', '))}` : '',
+    ...(v.smartDetail || []).slice(0, 5).map((w) => `Wallet <code>${w.addr}</code> (${w.source === 'configured' ? 'watched' + (w.label ? ': ' + esc(w.label) : '') : `${w.tokens} tokens, ${Math.round((w.winRate || 0) * 100)}% wins, ${(w.netSol || 0).toFixed(1)} SOL net, ${w.profitExits} profitable exits`}) bought ${w.boughtSol.toFixed(2)} SOL ${w.entrySec}s after launch${w.buySig ? ' https://solscan.io/tx/' + w.buySig : ''}`),
     v.unusual ? `Signal: ${esc(v.unusualReasons.join('; '))}` : '',
     `<code>${v.mint}</code>`,
     `https://pump.fun/coin/${v.mint}`,

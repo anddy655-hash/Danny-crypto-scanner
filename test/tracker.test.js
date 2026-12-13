@@ -277,7 +277,14 @@ test('severe reasons make a token high risk: dominant holder, creator bag, liqui
   t2.addTrade({ mint: 'RUG', txType: 'buy', solAmount: 20, tokenAmount: 1e6, traderPublicKey: K(1), signature: 'r1', realSolReserves: 30, vTokenReserves: 1072e6 });
   t2.addTrade({ mint: 'RUG', txType: 'sell', solAmount: 29, tokenAmount: 1e6, traderPublicKey: K(1), signature: 'r2', realSolReserves: 1, vTokenReserves: 1073e6 });
   s = t2.stats(tk2);
-  assert.equal(s.risk, 'high'); assert.ok(s.riskFlags.some((f) => f.includes('possible rug')));
+  assert.equal(s.risk, 'medium'); assert.ok(s.riskFlags[0].includes('not yet checked on-chain')); // unconfirmed drop is only a warning
+  tk2.chain = { realSol: 1, complete: false, owned: true, checkedAt: Date.now() };
+  s = t2.stats(tk2);
+  assert.equal(s.risk, 'high'); assert.ok(s.riskFlags.some((f) => f.includes('confirmed on-chain')));
+  tk2.chain = { realSol: 29, complete: false, owned: true, checkedAt: Date.now() };
+  assert.notEqual(t2.stats(tk2).risk, 'high'); // chain disagrees: not a rug
+  tk2.chain = { realSol: 0, complete: true, owned: true, checkedAt: Date.now() };
+  assert.ok(t2.stats(tk2).riskFlags[0].includes('graduated'));
 });
 test('high-risk list in snapshot, and the warning alert text carries every reason', () => {
   const t = mk(); const tk = t.addToken({ mint: 'HR', name: 'Bad', symbol: 'BAD', traderPublicKey: K(7) });
@@ -295,4 +302,72 @@ test('wallet leaders list real finished positions with per-token history', () =>
   assert.ok(me && me.tokens === 3 && me.recent.length === 3 && me.recent[0].mint && typeof me.recent[0].net === 'number');
   assert.equal(me.qualified, true); // 3 tokens, 2 wins (67%), net > 1 with wcfg thresholds
   assert.equal(t.wallets.leaders(5).every((x) => x.tokens >= 2), true);
+});
+
+// ---- smart-money evidence
+const hexOf = (c) => require('../src/b58').decodeToHex(K(c));
+function exitToken(t, mint, sig, sellMcap) {
+  // K(210) buys 1 SOL early, then sells everything for 1.8 SOL (profitable exit) or 0.5 SOL (loss exit)
+  t.addToken({ mint, traderPublicKey: K(250), marketCapSol: 30 });
+  t.addTrade({ mint, txType: 'buy', solAmount: 1, tokenAmount: 30e6, traderPublicKey: K(210), signature: sig + 'B', marketCapSol: 30 });
+  t.addTrade({ mint, txType: 'sell', solAmount: sellMcap, tokenAmount: 30e6, traderPublicKey: K(210), signature: sig + 'S', marketCapSol: 50 });
+}
+test('profitable exits are tracked with tx evidence; paper profit alone never makes a wallet successful', () => {
+  const cf = { ...wcfg, walletMinProfitExits: 3, walletFinalizeMin: 30 };
+  const t = new Tracker(cf, () => clock);
+  // wallet K(200) only holds winners (paper profit), wallet K(210) closes positions at a profit
+  [1, 2, 3, 4].forEach((i) => { runToken(t, 'P' + i, true, 'p' + i); exitToken(t, 'E' + i, 'e' + i, 1.8); });
+  clock += 31 * 60e3; t.prune();
+  const paper = t.wallets.get(hexOf(200)), closer = t.wallets.get(hexOf(210));
+  assert.equal(paper.profitExits || 0, 0);
+  assert.equal(t.wallets.isSuccessful(paper), false);
+  assert.ok(t.wallets.missing(paper).some((m) => m.includes('profitable exits')));
+  assert.equal(closer.profitExits, 4);
+  assert.equal(t.wallets.isSuccessful(closer), true);
+  const ev = closer.recent[0];
+  assert.ok(ev.buySig.endsWith('B') && ev.sellSig.endsWith('S') && ev.profitExit && ev.realised > 0.7);
+  assert.equal(t.wallets.isEarlyEntrant(closer), true);
+});
+test('losing exits do not count as profitable exits', () => {
+  const t = new Tracker({ ...wcfg, walletFinalizeMin: 30 }, () => clock);
+  exitToken(t, 'X1', 'x1', 0.5); clock += 31 * 60e3; t.prune();
+  const w = t.wallets.get(hexOf(210));
+  assert.equal(w.exits, 1); assert.equal(w.profitExits, 0); assert.ok(w.realisedSol < 0);
+});
+test('smart buyers carry wallet address, history and the entry transaction; cluster needs 2 proven wallets', () => {
+  const cf = { ...wcfg, walletMinProfitExits: 0, smartClusterMin: 2 };
+  const t = new Tracker(cf, () => clock);
+  [1, 2, 3, 4].forEach((i) => { runToken(t, 'H' + i, true, 'h' + i); });
+  clock += 3601e3; t.prune();
+  // K(200) is proven. A new token: K(200) buys, evidence appears; one proven wallet is no cluster.
+  const tk = t.addToken({ mint: 'NEW', name: 'New', symbol: 'NEW', traderPublicKey: K(250), marketCapSol: 30 });
+  t.addTrade({ mint: 'NEW', txType: 'buy', solAmount: 2, tokenAmount: 60e6, traderPublicKey: K(200), signature: 'sigNEW', marketCapSol: 31 });
+  let s = t.stats(tk);
+  assert.equal(s.smartDetail.length, 1);
+  assert.equal(s.smartDetail[0].addr, K(200)); assert.equal(s.smartDetail[0].buySig, 'sigNEW'); assert.equal(s.smartDetail[0].source, 'history');
+  assert.equal(s.smartCluster, false);
+  // make K(201) proven too: give it history, then it buys
+  for (let i = 0; i < 12; i++) t.wallets.record(hexOf(201), { mint: 'z' + i, symbol: 'Z', in: 1, net: 1, win: true, early: true, out: 2, realised: 1, exited: true, profitExit: true, entrySec: 5, at: 1 });
+  t.addTrade({ mint: 'NEW', txType: 'buy', solAmount: 1, tokenAmount: 30e6, traderPublicKey: K(201), signature: 'sig2', marketCapSol: 32 });
+  s = t.stats(tk);
+  assert.equal(s.provenBuyers, 2); assert.equal(s.smartCluster, true);
+  const txt = formatAlert(t.view(tk), 'cluster');
+  assert.ok(txt.includes('Multiple proven wallets') && txt.includes(K(200)) && txt.includes('solscan.io/tx/sigNEW'));
+});
+test('a wallet with too little history is never called smart', () => {
+  const t = new Tracker({ ...wcfg, walletMinProfitExits: 0 }, () => clock);
+  for (let i = 0; i < 2; i++) t.wallets.record(hexOf(220), { mint: 'q' + i, symbol: 'Q', in: 1, net: 5, win: true, early: true, out: 6, realised: 5, exited: true, profitExit: true, at: 1 });
+  const tk = t.addToken({ mint: 'LOW', traderPublicKey: K(250) });
+  t.addTrade({ mint: 'LOW', txType: 'buy', solAmount: 1, tokenAmount: 1e6, traderPublicKey: K(220), signature: 'l1' });
+  assert.equal(t.stats(tk).smartDetail.length, 0);
+  assert.ok(t.wallets.missing(t.wallets.get(hexOf(220))).length > 0);
+});
+test('on-chain curve decoder reads realSol and the completed flag', async () => {
+  const { curveState, PUMP } = require('../src/chain');
+  const b = Buffer.alloc(49); b.writeBigUInt64LE(12_345_000_000n, 32); b[48] = 1;
+  const fake = async () => ({ ok: true, json: async () => ({ result: { value: { owner: PUMP, data: [b.toString('base64'), 'base64'] } } }) });
+  const r = await curveState('x', 'c', fake);
+  assert.equal(r.realSol, 12.345); assert.equal(r.complete, true);
+  const none = async () => ({ ok: true, json: async () => ({ result: { value: { owner: '11111111111111111111111111111111', data: ['', 'base64'] } } }) });
+  assert.equal((await curveState('x', 'c', none)).owned, false);
 });
